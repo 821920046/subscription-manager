@@ -20,16 +20,17 @@ import {
 import { getConfig, getRawConfig, clearConfigCache } from '../utils/config';
 import {
     generateJWT,
-    verifyJWT,
     generateRandomSecret,
     hashPasswordPBKDF2,
     timingSafeEqual,
 } from '../utils/auth';
 import { verifyAdminPassword } from '../utils/config';
-import { getCookieValue } from '../utils/http';
+import { getSessionUser } from '../utils/session';
 import { isRateLimited, getClientIP } from '../middleware/rateLimit';
 import { CONFIG } from '../config/constants';
 import { dayDiffInTimezone } from '../utils/date';
+import { lunarCalendar, lunarBiz } from '../utils/lunar';
+import { requestReschedule } from '../services/scheduler';
 import { z } from 'zod';
 import {
     LoginSchema,
@@ -38,6 +39,7 @@ import {
     TestNotificationSchema,
     SubscriptionSchema,
     SubscriptionUpdateSchema,
+    CalcExpirySchema,
 } from '../utils/validation';
 import { jsonResponse, errorResponse, redirectResponse } from '../middleware/security';
 
@@ -128,13 +130,7 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
     }
 
     // 需要认证的路由
-    const token = getCookieValue(request.headers.get('Cookie'), 'token');
-    let user = token ? await verifyJWT(token, config.jwtSecret!) : null;
-    // 服务端会话吸销：登出后签发时间早于吸销点的 token 视为失效
-    if (user && (config.tokenValidFrom || 0) > (user.iat || 0)) {
-        user = null;
-    }
-
+    const user = await getSessionUser(request, env);
     if (!user) {
         return errorResponse('Unauthorized', 401);
     }
@@ -167,6 +163,14 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
 
     if (path === '/export' && method === 'GET') {
         return handleExport(ctx);
+    }
+
+    if (path === '/lunar' && method === 'GET') {
+        return handleLunarLookup(ctx);
+    }
+
+    if (path === '/calc-expiry' && method === 'POST') {
+        return handleCalcExpiry(ctx);
     }
 
     if (path === '/reindex' && method === 'POST') {
@@ -228,6 +232,7 @@ async function handleLogin(ctx: ApiContext): Promise<Response> {
             (await verifyAdminPassword(inputPass, expectedPass));
 
         if (ok) {
+            await migrateLegacyPasswordHash(ctx, inputPass, expectedPass);
             const token = await generateJWT(body.username, ctx.config.jwtSecret!);
             const secureFlag = ctx.url.protocol === 'https:' ? '; Secure' : '';
             return jsonResponse(
@@ -245,6 +250,31 @@ async function handleLogin(ctx: ApiContext): Promise<Response> {
             return errorResponse(e.issues[0].message, 400);
         }
         return errorResponse('Invalid request', 400);
+    }
+}
+
+/**
+ * 密码哈希渐进迁移
+ *
+ * 旧版本存的是 `HASHED:<bcrypt>` 或明文。纯 JS 实现的 bcrypt 在 Workers 上单次约 124 ms，
+ * 贴着免费档 10 ms CPU 上限（几乎必然触发 Error 1102）。这里在"验证成功之后"才重哈希为
+ * WebCrypto PBKDF2 并写回，因此不需要停机、不需要强制改密，也不会把验证失败的请求打挂。
+ */
+async function migrateLegacyPasswordHash(
+    ctx: ApiContext,
+    plainPassword: string,
+    storedPassword: string
+): Promise<void> {
+    if (storedPassword.startsWith('PBKDF2:')) return;
+    try {
+        const newHash = await hashPasswordPBKDF2(plainPassword);
+        const raw = await getRawConfig(ctx.env);
+        raw.ADMIN_PASSWORD = newHash;
+        await ctx.env.SUBSCRIPTIONS_KV.put('config', JSON.stringify(raw));
+        clearConfigCache();
+        console.log('[登录] 旧密码哈希已迁移为 PBKDF2');
+    } catch (error) {
+        console.error('[登录] 密码哈希迁移失败（不影响本次登录）:', error);
     }
 }
 
@@ -326,7 +356,8 @@ async function handleConfigApi(ctx: ApiContext, method: string): Promise<Respons
         delete safeConfig.THIRD_PARTY_TOKEN;
         // 敏感凭据不回传明文：非空则以掩码占位，前端原样回填；保存/测试时掩码会被视为“未修改”
         for (const key of SECRET_CONFIG_KEYS) {
-            if (typeof safeConfig[key] === 'string' && (safeConfig[key] as string).length > 0) {
+            const value = safeConfig[key];
+            if (typeof value === 'string' && value.length > 0) {
                 safeConfig[key] = SECRET_MASK;
             }
         }
@@ -336,7 +367,7 @@ async function handleConfigApi(ctx: ApiContext, method: string): Promise<Respons
 
     if (method === 'POST') {
         try {
-            const json = (await ctx.request.json()) as Record<string, unknown>;
+            const json: Record<string, unknown> = await ctx.request.json();
             const body = await ConfigSchema.partial().parseAsync(json);
             const currentRawConfig = await getRawConfig(ctx.env);
 
@@ -374,12 +405,11 @@ async function handleConfigApi(ctx: ApiContext, method: string): Promise<Respons
             await ctx.env.SUBSCRIPTIONS_KV.put('config', JSON.stringify(updatedConfig));
 
             // 清除配置缓存
-            try {
-                const { clearConfigCache } = await import('../utils/config');
-                clearConfigCache();
-            } catch (e) {
-                console.error('Failed to clear config cache', e);
-            }
+            clearConfigCache();
+
+            // 提醒时段 / 时区可能变了：重算门控集合并让调度器重排
+            await new SubscriptionService(ctx.env).syncReminderSlots();
+            await requestReschedule(ctx.env);
 
             return jsonResponse({ success: true });
         } catch (error: unknown) {
@@ -551,11 +581,98 @@ async function handleTestNotification(ctx: ApiContext): Promise<Response> {
 }
 
 /**
+ * 农历换算（前端不再内联农历表与算法，统一走这里）
+ * GET /api/lunar?date=YYYY-MM-DD
+ */
+function handleLunarLookup(ctx: ApiContext): Response {
+    const date = ctx.url.searchParams.get('date') || '';
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+    if (!match) {
+        return errorResponse('日期格式应为 YYYY-MM-DD', 400);
+    }
+    const lunar = lunarCalendar.solar2lunar(Number(match[1]), Number(match[2]), Number(match[3]));
+    if (!lunar) {
+        return jsonResponse({ fullStr: '', monthStr: '', dayStr: '' });
+    }
+    return jsonResponse({
+        fullStr: lunar.fullStr,
+        monthStr: lunar.monthStr,
+        dayStr: lunar.dayStr,
+    });
+}
+
+/** 解析 `YYYY-MM-DD` 为 UTC 零点（与前端日期框口径一致） */
+function parseDateOnly(value: string): Date | null {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+    if (!match) return null;
+    const date = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+    return Number.isNaN(date.getTime()) ? null : date;
+}
+
+function formatDateOnly(date: Date): string {
+    const year = date.getUTCFullYear();
+    const month = String(date.getUTCMonth() + 1).padStart(2, '0');
+    const day = String(date.getUTCDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+}
+
+/**
+ * 按周期推算到期日（含农历周期）
+ * POST /api/calc-expiry { startDate, periodValue, periodUnit, useLunar }
+ */
+async function handleCalcExpiry(ctx: ApiContext): Promise<Response> {
+    try {
+        const body = await CalcExpirySchema.parseAsync(await ctx.request.json());
+        const start = parseDateOnly(body.startDate);
+        if (!start) {
+            return errorResponse('开始日期格式应为 YYYY-MM-DD', 400);
+        }
+
+        if (body.useLunar) {
+            const lunar = lunarCalendar.solar2lunar(
+                start.getUTCFullYear(),
+                start.getUTCMonth() + 1,
+                start.getUTCDate()
+            );
+            if (!lunar) {
+                return errorResponse('农历日期超出支持范围（1900-2100 年）', 400);
+            }
+            const nextLunar = lunarBiz.addLunarPeriod(lunar, body.periodValue, body.periodUnit);
+            const solar = lunarBiz.lunar2solar(nextLunar);
+            if (!solar) {
+                return errorResponse('农历换算失败，请检查日期', 400);
+            }
+            return jsonResponse({
+                expiryDate: `${solar.year}-${String(solar.month).padStart(2, '0')}-${String(solar.day).padStart(2, '0')}`,
+            });
+        }
+
+        const next = new Date(start.getTime());
+        if (body.periodUnit === 'day') {
+            next.setUTCDate(next.getUTCDate() + body.periodValue);
+        } else if (body.periodUnit === 'month') {
+            next.setUTCMonth(next.getUTCMonth() + body.periodValue);
+        } else {
+            next.setUTCFullYear(next.getUTCFullYear() + body.periodValue);
+        }
+        return jsonResponse({ expiryDate: formatDateOnly(next) });
+    } catch (error: unknown) {
+        if (error instanceof z.ZodError) {
+            return errorResponse(error.issues[0].message, 400);
+        }
+        const message = error instanceof Error ? error.message : '未知错误';
+        return errorResponse(message, 400);
+    }
+}
+
+/**
  * 手动重建订阅索引（自愈：若索引与实际数据不一致，调用一次即可）
  */
 async function handleReindex(ctx: ApiContext): Promise<Response> {
     const service = new SubscriptionService(ctx.env);
     const count = await service.reindex();
+    await service.syncReminderSlots();
+    await requestReschedule(ctx.env);
     return jsonResponse({ success: true, count });
 }
 
@@ -585,7 +702,8 @@ async function handleSubscriptionsApi(ctx: ApiContext): Promise<Response> {
     const subscriptionService = new SubscriptionService(ctx.env);
 
     if (ctx.method === 'GET') {
-        const subscriptions = await subscriptionService.getAllSubscriptions();
+        // 剩余天数由服务端按配置时区计算，避免浏览器时区导致的 ±1 天偏差
+        const subscriptions = await subscriptionService.listWithDaysRemaining();
         return jsonResponse(subscriptions);
     }
 
@@ -594,6 +712,7 @@ async function handleSubscriptionsApi(ctx: ApiContext): Promise<Response> {
             const json = await ctx.request.json();
             const sub = await SubscriptionSchema.parseAsync(json);
             const result = await subscriptionService.createSubscription(sub);
+            if (result.success) await requestReschedule(ctx.env);
             return jsonResponse(result, result.success ? 201 : 400);
         } catch (error: unknown) {
             if (error instanceof z.ZodError) {
@@ -637,6 +756,22 @@ async function handleSubscriptionByIdApi(ctx: ApiContext): Promise<Response> {
         }
     }
 
+    // 启用 / 停用
+    if (parts[3] === 'toggle-status' && ctx.method === 'POST') {
+        try {
+            const json: unknown = await ctx.request.json();
+            const isActive =
+                typeof (json as { isActive?: unknown }).isActive === 'boolean'
+                    ? (json as { isActive: boolean }).isActive
+                    : true;
+            const result = await subscriptionService.toggleSubscriptionStatus(id, isActive);
+            if (result.success) await requestReschedule(ctx.env);
+            return jsonResponse(result, result.success ? 200 : 400);
+        } catch {
+            return errorResponse('Invalid request', 400);
+        }
+    }
+
     if (ctx.method === 'GET') {
         const sub = await subscriptionService.getSubscription(id);
         return jsonResponse(sub);
@@ -647,6 +782,7 @@ async function handleSubscriptionByIdApi(ctx: ApiContext): Promise<Response> {
             const json = await ctx.request.json();
             const sub = await SubscriptionUpdateSchema.parseAsync(json);
             const result = await subscriptionService.updateSubscription(id, sub);
+            if (result.success) await requestReschedule(ctx.env);
             return jsonResponse(result, result.success ? 200 : 400);
         } catch (error: unknown) {
             if (error instanceof z.ZodError) {
@@ -658,6 +794,7 @@ async function handleSubscriptionByIdApi(ctx: ApiContext): Promise<Response> {
 
     if (ctx.method === 'DELETE') {
         const result = await subscriptionService.deleteSubscription(id);
+        if (result.success) await requestReschedule(ctx.env);
         return jsonResponse(result, result.success ? 200 : 400);
     }
 

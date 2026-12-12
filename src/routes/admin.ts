@@ -4,36 +4,45 @@
  */
 
 import { Env } from '../types';
-import { adminPage } from '../templates/admin';
-import { configPage } from '../templates/config';
+import { renderAdminPage } from '../templates/admin';
+import { renderConfigPage } from '../templates/config';
 import { getConfig } from '../utils/config';
-import { verifyJWT } from '../utils/auth';
-import { getCookieValue } from '../utils/http';
+import { getSessionUser } from '../utils/session';
 import { htmlResponse, redirectResponse } from '../middleware/security';
 
 /**
  * 处理 Admin 请求
+ *
+ * 页面本身只有几十 KB 且依赖登录态，使用 `no-cache` + ETag 让浏览器每次校验、
+ * 命中时返回 304 空体，从而把"重复打开"的传输量压到只剩 API JSON。
  */
 export async function handleAdminRequest(request: Request, env: Env): Promise<Response> {
     try {
-        const url = new URL(request.url);
-        const token = getCookieValue(request.headers.get('Cookie'), 'token');
-        const config = await getConfig(env);
-        let user = token ? await verifyJWT(token, config.jwtSecret!) : null;
-        // 服务端会话吸销：登出后签发时间早于吸销点的 token 视为失效
-        if (user && (config.tokenValidFrom || 0) > (user.iat || 0)) {
-            user = null;
-        }
-
+        const user = await getSessionUser(request, env);
         if (!user) {
             return redirectResponse('/');
         }
 
-        if (url.pathname === '/admin/config') {
-            return htmlResponse(configPage);
+        const url = new URL(request.url);
+        const isConfig = url.pathname === '/admin/config';
+        // 时区在服务端注入页面：客户端不再自己猜时区，日期与"剩余天数"口径一致
+        const config = await getConfig(env);
+        const timezone = config.timezone || 'UTC';
+        const html = isConfig ? renderConfigPage(timezone) : renderAdminPage(timezone);
+
+        // 弱校验 ETag：模板由常量与少量配置拼接，长度 + 路径足以区分版本
+        const etag = `W/"${html.length}-${isConfig ? 'cfg' : 'list'}"`;
+        if (request.headers.get('If-None-Match') === etag) {
+            return new Response(null, {
+                status: 304,
+                headers: { ETag: etag, 'Cache-Control': 'no-cache' },
+            });
         }
 
-        return htmlResponse(adminPage);
+        return htmlResponse(html, 200, {
+            ETag: etag,
+            'Cache-Control': 'no-cache',
+        });
     } catch (error) {
         console.error('[Admin] Error:', error);
         return new Response('Internal Server Error', { status: 500 });

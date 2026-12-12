@@ -23,6 +23,8 @@ export const SubscriptionSchema = z.object({
       `服务名称不能超过 ${CONFIG.VALIDATION.MAX_NAME_LENGTH} 字符`
     ),
   customType: z.string().max(CONFIG.VALIDATION.MAX_CUSTOM_TYPE_LENGTH).optional().default(''),
+  country: z.string().max(50, '运营商/国家不能超过 50 字符').optional().default(''),
+  phone: z.string().max(30, '手机号不能超过 30 字符').optional().default(''),
   startDate: z.string().datetime().nullable().optional(),
   expiryDate: z.string().datetime({ message: '到期日期格式不正确' }),
   periodValue: z
@@ -142,6 +144,22 @@ export const TestNotificationSchema = z
   .merge(ConfigSchema);
 
 export type TestNotificationInput = z.infer<typeof TestNotificationSchema>;
+
+/**
+ * 推算到期日 Schema（前端「推算到期日」按钮使用，农历换算在服务端完成）
+ */
+export const CalcExpirySchema = z.object({
+  startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '开始日期格式应为 YYYY-MM-DD'),
+  periodValue: z
+    .number()
+    .int()
+    .min(CONFIG.VALIDATION.MIN_PERIOD_VALUE)
+    .max(CONFIG.VALIDATION.MAX_PERIOD_VALUE),
+  periodUnit: z.enum(['year', 'month', 'day']),
+  useLunar: z.boolean().optional().default(false),
+});
+
+export type CalcExpiryInput = z.infer<typeof CalcExpirySchema>;
 
 /**
  * 第三方通知 API Schema
