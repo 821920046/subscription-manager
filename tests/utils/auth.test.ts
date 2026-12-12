@@ -3,7 +3,10 @@
  */
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { generateJWT, verifyJWT, generateRandomSecret, hashPassword, verifyPassword, CryptoJS } from '../../src/utils/auth';
+import { generateJWT, verifyJWT, generateRandomSecret, verifyPassword, CryptoJS } from '../../src/utils/auth';
+
+/** 固定 bcrypt 向量（testpassword, cost=10），用于验证旧 HASHED: 密码仍可登录 */
+const LEGACY_BCRYPT_HASH = '$2a$10$EhLMytWkhTGJpH20s80aCe8SCo62jCRtgStK5dtCQV04Juxx/0F5u';
 
 // Mock Web Crypto API for testing
 // Mock Web Crypto API for testing
@@ -56,34 +59,13 @@ describe('Auth Service', () => {
     });
   });
 
-  describe('hashPassword', () => {
-    it('应该成功哈希密码', async () => {
-      const password = 'testpassword';
-      const hashed = await hashPassword(password);
-      expect(hashed).not.toBe(password);
-      expect(hashed).not.toEqual('');
-    });
-
-    it('不同的密码应该产生不同的哈希值', async () => {
-      const hash1 = await hashPassword('password1');
-      const hash2 = await hashPassword('password2');
-      expect(hash1).not.toBe(hash2);
-    });
-  });
-
-  describe('verifyPassword', () => {
-    it('应该验证匹配的哈希密码', async () => {
-      const password = 'testpassword';
-      const hashed = await hashPassword(password);
-      const isValid = await verifyPassword(password, hashed);
-      expect(isValid).toBe(true);
+  describe('旧版 bcrypt 兼容验证', () => {
+    it('应该验证匹配的旧哈希', async () => {
+      expect(await verifyPassword('testpassword', LEGACY_BCRYPT_HASH)).toBe(true);
     });
 
     it('应该拒绝不匹配的密码', async () => {
-      const password = 'wrongpassword';
-      const hashed = await hashPassword('correctpassword');
-      const isValid = await verifyPassword(password, hashed);
-      expect(isValid).toBe(false);
+      expect(await verifyPassword('wrongpassword', LEGACY_BCRYPT_HASH)).toBe(false);
     });
 
     it('应该在错误时返回 false', async () => {

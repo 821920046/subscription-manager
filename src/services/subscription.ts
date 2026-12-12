@@ -1,19 +1,24 @@
 import { Subscription, Env } from '../types';
-import { lunarBiz, lunarCalendar } from '../utils/lunar';
+import { lunarBiz, lunarCalendar, LUNAR_MAX_YEAR } from '../utils/lunar';
 import { getConfig } from '../utils/config';
-import { getCurrentTimeInTimezone, dayDiffInTimezone } from '../utils/date';
+import { getCurrentTimeInTimezone, createDayDiffer } from '../utils/date';
+import { getZonedParts } from '../utils/timezone';
 import { collectSlots, readSlots, writeSlots } from '../utils/reminderTimes';
 import { CONFIG } from '../config/constants';
 
 /**
  * Calculate the next expiry date based on period
+ *
+ * 农历分支必须按**配置时区**取日期部分再换算：`expiryDate` 存的是 UTC 零点，
+ * 直接 `getFullYear()` 拿的是 UTC 日历日，对非 UTC 用户可能差一天。
  */
 function calculateNextExpiryDate(
   currentExpiry: Date,
   periodValue: number,
   periodUnit: 'day' | 'month' | 'year',
   useLunar: boolean,
-  targetDate: Date
+  targetDate: Date,
+  timezone = 'UTC'
 ): Date {
   let nextExpiry = new Date(currentExpiry);
 
@@ -21,11 +26,8 @@ function calculateNextExpiryDate(
   if (nextExpiry >= targetDate) return nextExpiry;
 
   if (useLunar) {
-    let lunarData = lunarCalendar.solar2lunar(
-      nextExpiry.getFullYear(),
-      nextExpiry.getMonth() + 1,
-      nextExpiry.getDate()
-    );
+    const zoned = getZonedParts(nextExpiry, timezone);
+    let lunarData = lunarCalendar.solar2lunar(zoned.year, zoned.month, zoned.day);
     // If lunar conversion fails, return original to avoid infinite loops or errors
     if (!lunarData) return nextExpiry;
 
@@ -197,9 +199,11 @@ export class SubscriptionService {
     ]);
     const timezone = config.timezone || 'UTC';
     const now = getCurrentTimeInTimezone(timezone);
+    // base（现在）只做一次时区换算，避免每条订阅重复构造 Intl 实例
+    const dayDiff = createDayDiffer(now, timezone);
     return subscriptions.map((sub) => ({
       ...sub,
-      daysRemaining: dayDiffInTimezone(sub.expiryDate, now, timezone),
+      daysRemaining: dayDiff(sub.expiryDate),
     }));
   }
 
@@ -223,7 +227,7 @@ export class SubscriptionService {
           expiryDate.getDate()
         );
         if (!lunar) {
-          return { success: false, message: '农历日期超出支持范围（1900-2100年）' };
+          return { success: false, message: `农历日期超出支持范围（1900-${LUNAR_MAX_YEAR}年）` };
         }
       }
 
@@ -233,7 +237,8 @@ export class SubscriptionService {
           subscription.periodValue,
           subscription.periodUnit,
           useLunar,
-          currentTime
+          currentTime,
+          timezone
         );
         subscription.expiryDate = expiryDate.toISOString();
       }
@@ -307,7 +312,8 @@ export class SubscriptionService {
           subscription.periodValue,
           subscription.periodUnit,
           useLunar,
-          currentTime
+          currentTime,
+          timezone
         );
         subscription.expiryDate = expiryDate.toISOString();
       }
@@ -385,6 +391,9 @@ export class SubscriptionService {
     const today = new Date(currentTime);
     today.setHours(0, 0, 0, 0);
 
+    // base 只换算一次：定时提醒对每条订阅都要算日期差，重复构造 Intl 会把 CPU 撑爆
+    const dayDiff = createDayDiffer(currentTime, timezone);
+
     const notifications: { subscription: Subscription; daysUntil: number }[] = [];
 
     for (let i = 0; i < subscriptions.length; i++) {
@@ -394,7 +403,7 @@ export class SubscriptionService {
       const expiryDate = new Date(sub.expiryDate);
 
       // 按配置时区的自然日计算剩余天数，避免非 UTC 用户出现 ±1 天偏差
-      const daysRemaining = dayDiffInTimezone(expiryDate, currentTime, timezone);
+      const daysRemaining = dayDiff(expiryDate);
 
       // Check for auto-renewal if expired
       if (daysRemaining < 0 && sub.autoRenew) {
@@ -407,7 +416,8 @@ export class SubscriptionService {
           sub.periodValue || 1,
           sub.periodUnit || 'month',
           !!sub.useLunar,
-          today
+          today,
+          timezone
         );
         sub.expiryDate = nextExpiry.toISOString();
 
@@ -415,7 +425,7 @@ export class SubscriptionService {
         await this.env.SUBSCRIPTIONS_KV.put('subscription:' + sub.id, JSON.stringify(sub));
 
         // 续期后按同一口径重算剩余天数
-        const newDaysRemaining = dayDiffInTimezone(sub.expiryDate, currentTime, timezone);
+        const newDaysRemaining = dayDiff(sub.expiryDate);
 
         if (newDaysRemaining <= (sub.reminderDays || 7) && newDaysRemaining >= 0) {
           notifications.push({ subscription: sub, daysUntil: newDaysRemaining });

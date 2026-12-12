@@ -6,7 +6,6 @@ import { describe, it, expect } from 'vitest';
 import {
   lunar2solar,
   addLunarPeriod,
-  daysToLunar,
   lunarCalendar,
 } from '../../src/utils/lunar';
 
@@ -136,38 +135,6 @@ describe('Lunar Calendar Utils', () => {
 
       expect(result.year).toBe(2024);
       expect(result.isLeap).toBe(false); // 跨年后闰月标志重置
-    });
-  });
-
-  describe('daysToLunar - 距离农历日期的天数', () => {
-    it('应该计算距离未来农历日期的天数', () => {
-      // 使用一个遥远的未来日期
-      const futureLunar = { year: 2030, month: 1, day: 1, isLeap: false };
-      const days = daysToLunar(futureLunar);
-
-      // 返回距离未来日期的天数（可能是正数或负数，取决于当前时间）
-      expect(typeof days).toBe('number');
-    });
-
-    it('应该计算距离过去农历日期的天数', () => {
-      const pastLunar = { year: 2020, month: 1, day: 1, isLeap: false };
-      const days = daysToLunar(pastLunar);
-
-      // 返回距离过去日期的天数（应该是负数）
-      expect(days).toBeLessThan(0);
-    });
-
-    it('应该处理今天农历日期', () => {
-      // 使用当前时间创建农历日期
-      const now = new Date();
-      const lunar = lunarCalendar.solar2lunar(now.getFullYear(), now.getMonth() + 1, now.getDate());
-
-      if (lunar) {
-        const days = daysToLunar(lunar);
-
-        // 今天的农历日期距离今天应该是 0
-        expect(days).toBe(0);
-      }
     });
   });
 

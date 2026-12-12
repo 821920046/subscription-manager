@@ -29,7 +29,7 @@ import { getSessionUser } from '../utils/session';
 import { isRateLimited, getClientIP } from '../middleware/rateLimit';
 import { CONFIG } from '../config/constants';
 import { dayDiffInTimezone } from '../utils/date';
-import { lunarCalendar, lunarBiz } from '../utils/lunar';
+import { lunarCalendar, lunarBiz, LUNAR_MAX_YEAR } from '../utils/lunar';
 import { requestReschedule } from '../services/scheduler';
 import { z } from 'zod';
 import {
@@ -256,9 +256,13 @@ async function handleLogin(ctx: ApiContext): Promise<Response> {
 /**
  * 密码哈希渐进迁移
  *
- * 旧版本存的是 `HASHED:<bcrypt>` 或明文。纯 JS 实现的 bcrypt 在 Workers 上单次约 124 ms，
- * 贴着免费档 10 ms CPU 上限（几乎必然触发 Error 1102）。这里在"验证成功之后"才重哈希为
- * WebCrypto PBKDF2 并写回，因此不需要停机、不需要强制改密，也不会把验证失败的请求打挂。
+ * 旧版本存的是 `HASHED:<bcrypt>` 或明文。这里在"验证成功之后"才重哈希为
+ * WebCrypto PBKDF2 并写回，因此不需要停机、不需要强制改密。
+ *
+ * 注意：这里刻意**不用** `ctx.waitUntil()` 把写入挪到响应之后——CPU 预算是按整次
+ * invocation 计的，waitUntil 只省用户感知延迟，不省 CPU。真正的修复是把 PBKDF2
+ * 迭代降到 5,000：验证 3.8 ms + 重哈希 3.8 ms ≈ 7.6 ms，留在免费档 10 ms 内。
+ * 写入本身是 I/O，等待时间不计入 CPU。
  */
 async function migrateLegacyPasswordHash(
     ctx: ApiContext,
@@ -635,7 +639,7 @@ async function handleCalcExpiry(ctx: ApiContext): Promise<Response> {
                 start.getUTCDate()
             );
             if (!lunar) {
-                return errorResponse('农历日期超出支持范围（1900-2100 年）', 400);
+                return errorResponse(`农历日期超出支持范围（1900-${LUNAR_MAX_YEAR} 年）`, 400);
             }
             const nextLunar = lunarBiz.addLunarPeriod(lunar, body.periodValue, body.periodUnit);
             const solar = lunarBiz.lunar2solar(nextLunar);

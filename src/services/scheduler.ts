@@ -10,6 +10,7 @@
  */
 
 import { Env } from '../types';
+import { jsonResponse } from '../middleware/security';
 import { getConfig } from '../utils/config';
 import { readSlots } from '../utils/reminderTimes';
 import { nextReminderInstant } from '../utils/timezone';
@@ -28,13 +29,6 @@ interface ScheduleState {
 }
 
 const EMPTY_STATE: ScheduleState = { nextAt: null, nextSlot: null, updatedAt: 0 };
-
-function jsonResponse(data: unknown, status = 200): Response {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: { 'Content-Type': 'application/json' },
-  });
-}
 
 export class ReminderScheduler implements DurableObject {
   constructor(

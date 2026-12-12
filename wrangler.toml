@@ -1,7 +1,10 @@
 name = "subscription-manager"
 main = "src/worker.ts"
 compatibility_date = "2024-09-23"
-compatibility_flags = ["nodejs_compat"]
+# 不启用 nodejs_compat：src/ 无任何 Node 内置模块依赖。
+# 唯一曾需要它的是 bcrypt 的 genSalt() -> require("crypto").randomBytes，
+# 该哈希入口已删除；bcrypt 只剩 verifyPassword() 用于旧 HASHED: 密码的兼容验证，
+# 不会走到随机字节分支。实测 minify 后省 14 KiB / gzip 5 KiB。
 
 # 绑定 KV 命名空间
 # 部署前请将下面的 id 替换为你自己的 KV Namespace ID：

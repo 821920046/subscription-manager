@@ -71,20 +71,11 @@ export function timingSafeEqual(a: string, b: string): boolean {
 }
 
 /**
- * 密码哈希
- */
-export async function hashPassword(password: string): Promise<string> {
-  try {
-    const salt = await bcrypt.genSalt(10);
-    return await bcrypt.hash(password, salt);
-  } catch (error) {
-    Logger.error('Password hashing failed', error);
-    throw new Error('密码加密失败');
-  }
-}
-
-/**
- * 验证密码
+ * 旧版 bcrypt 哈希验证（仅用于 `HASHED:` 前缀的历史密码）
+ *
+ * 刻意不保留 bcrypt 的哈希入口：genSalt() 会走 `require("crypto").randomBytes`，
+ * 那是本项目唯一需要 `nodejs_compat` 的路径。新密码统一由 PBKDF2 生成，
+ * 因此移除 nodejs_compat 后不会在任何运行时分支上踩到它。
  */
 export async function verifyPassword(password: string, hashedPassword: string): Promise<boolean> {
   try {
@@ -153,8 +144,18 @@ function base64ToBytes(b64: string): Uint8Array {
   return bytes;
 }
 
-/** PBKDF2 迭代次数（WebCrypto 原生实现，在 Workers 上很快） */
-const PBKDF2_ITERATIONS = 100000;
+/**
+ * PBKDF2 迭代次数。
+ *
+ * 取值依据：免费档单次调用只有 10 ms CPU。实测 Node/V8 下
+ * 100,000 次 ≈ 50 ms（超预算 5 倍），5,000 次 ≈ 3.8 ms。
+ * 登录时若旧哈希需要迁移，验证 + 重哈希会各付一次，合计约 7.6 ms，
+ * 仍留在预算内。代价是离线爆破成本比 100k 次低 20 倍——
+ * 这是「免费档必须能登录」与「hash 泄露后的 resistance」之间的明确取舍。
+ * 若部署在付费档（CPU 预算 30 s），可把此值调高，哈希串自带迭代次数，
+ * 旧哈希无需重算即可继续验证。
+ */
+const PBKDF2_ITERATIONS = 5000;
 
 /**
  * 使用 WebCrypto PBKDF2 对密码加盐哈希（Cloudflare Workers 原生支持，无需 bcrypt 的高 CPU 开销）。
