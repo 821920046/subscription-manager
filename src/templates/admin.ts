@@ -144,7 +144,7 @@ export function renderAdminPage(timezone: string): string {
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="theme-color" content="#0b0e13">
   <title>订阅管理系统</title>
   <link rel="stylesheet" href="/assets/app.css?v=${APP_CSS_HASH}">
@@ -189,25 +189,29 @@ ${renderNav('admin')}
       ${icon('search')}
       <input class="input" type="search" id="searchInput" placeholder="搜索名称 / 类型 / 国家 / 备注" aria-label="搜索订阅">
     </div>
-    <select class="select" id="sortSelect" aria-label="排序方式" style="flex:0 0 auto;width:auto">
-      <option value="expiryDate">按到期时间</option>
-      <option value="name">按名称</option>
-      <option value="price">按价格</option>
-      <option value="daysRemaining">按剩余天数</option>
-    </select>
-    <button type="button" class="icon-btn" id="sortDirBtn" title="切换升序/降序" aria-label="切换排序方向">${icon('arrow-down')}</button>
-    <select class="select" id="filterSelect" aria-label="筛选状态" style="flex:0 0 auto;width:auto">
-      <option value="all">全部</option>
-      <option value="active">使用中</option>
-      <option value="expiring">即将到期</option>
-      <option value="expired">已过期</option>
-      <option value="inactive">已停用</option>
-    </select>
-    <button type="button" class="btn" id="exportCsvBtn">${icon('download')}<span>导出</span></button>
-    <label class="btn" title="导入 CSV">${icon('upload')}<span>导入</span>
-      <input id="importCsvInput" type="file" accept=".csv,text/csv" hidden>
-    </label>
-    <button type="button" class="btn btn-primary" id="addBtn">${icon('plus')}<span>添加订阅</span></button>
+    <div class="toolbar-sorts">
+      <select class="select toolbar-select" id="sortSelect" aria-label="排序方式">
+        <option value="expiryDate">按到期时间</option>
+        <option value="name">按名称</option>
+        <option value="price">按价格</option>
+        <option value="daysRemaining">按剩余天数</option>
+      </select>
+      <button type="button" class="icon-btn" id="sortDirBtn" title="切换升序/降序" aria-label="切换排序方向">${icon('arrow-down')}</button>
+      <select class="select toolbar-select" id="filterSelect" aria-label="筛选状态">
+        <option value="all">全部</option>
+        <option value="active">使用中</option>
+        <option value="expiring">即将到期</option>
+        <option value="expired">已过期</option>
+        <option value="inactive">已停用</option>
+      </select>
+    </div>
+    <div class="toolbar-actions">
+      <button type="button" class="btn" id="exportCsvBtn">${icon('download')}<span>导出</span></button>
+      <label class="btn" title="导入 CSV">${icon('upload')}<span>导入</span>
+        <input id="importCsvInput" type="file" accept=".csv,text/csv" hidden>
+      </label>
+      <button type="button" class="btn btn-primary" id="addBtn">${icon('plus')}<span>添加订阅</span></button>
+    </div>
   </div>
 
   <div class="cards" id="cards">

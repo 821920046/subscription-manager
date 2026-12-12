@@ -24,7 +24,7 @@ export async function handleDebugRequest(request: Request, env: Env): Promise<Re
 <html>
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>调试信息</title>
   <style>
     body { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; padding: 24px; background: #f5f5f5; color: #111827; }

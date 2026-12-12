@@ -99,8 +99,9 @@ export type NavActive = 'admin' | 'config';
 
 /** 顶部导航（三个页面共用） */
 export function renderNav(active: NavActive): string {
+  // 窄屏下文字会被隐藏，aria-label/title 保证图标按钮仍可识别与朗读
   const link = (href: string, name: IconName, label: string, isActive: boolean): string =>
-    `<a class="nav-link${isActive ? ' is-active' : ''}" href="${href}">${icon(name)}<span>${label}</span></a>`;
+    `<a class="nav-link${isActive ? ' is-active' : ''}" href="${href}" aria-label="${label}" title="${label}">${icon(name)}<span>${label}</span></a>`;
 
   return `<header class="nav">
   <div class="nav-inner">
@@ -109,9 +110,9 @@ export function renderNav(active: NavActive): string {
       <span class="nav-clock" id="systemTimeDisplay"></span>
       ${link('/admin', 'list', '订阅列表', active === 'admin')}
       ${link('/admin/config', 'cog', '系统配置', active === 'config')}
-      <button type="button" class="nav-link" id="openFailureLogs">${icon('warning')}<span>失败日志</span></button>
+      <button type="button" class="nav-link" id="openFailureLogs" aria-label="失败日志" title="失败日志">${icon('warning')}<span>失败日志</span></button>
       <form action="/api/logout" method="POST" class="inline-form">
-        <button type="submit" class="nav-link nav-danger">${icon('logout')}<span>退出</span></button>
+        <button type="submit" class="nav-link nav-danger" aria-label="退出" title="退出">${icon('logout')}<span>退出</span></button>
       </form>
     </div>
   </div>

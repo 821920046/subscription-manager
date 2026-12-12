@@ -11,7 +11,7 @@ export const loginPage = `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="theme-color" content="#0b0e13">
   <title>订阅管理系统</title>
   <link rel="stylesheet" href="/assets/app.css?v=${APP_CSS_HASH}">
