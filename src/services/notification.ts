@@ -113,6 +113,82 @@ function formatPeriodText(sub: Subscription): string {
 }
 
 /**
+ * 订阅视图模型：把"每个格式化器各算一遍"的派生字段收敛到一处。
+ * 4 个渠道的格式化器只负责各自的渲染，改文案/改状态判定只需要改这里。
+ */
+export interface SubscriptionView {
+  name: string;
+  typeText: string;
+  periodText: string;
+  /** `类型 周期` 拼接结果（周期为空时保留尾部空格，与原实现逐字一致） */
+  typeLine: string;
+  expiryText: string;
+  lunarText: string;
+  calendarType: string;
+  autoRenewText: string;
+  statusEmoji: string;
+  statusText: string;
+  /** 企微机器人精简格式的状态文案 */
+  compactStatusText: string;
+  isWarning: boolean;
+  statusColor: string;
+  notes: string;
+}
+
+export function buildSubscriptionView(sub: Subscription, config: Config): SubscriptionView {
+  const timezone = config.timezone || 'UTC';
+  const expiryDateObj = new Date(sub.expiryDate);
+  const typeText = getTypeText(sub);
+  const periodText = formatPeriodText(sub);
+
+  const lunarExpiry =
+    config.showLunarGlobal === true
+      ? lunarCalendar.solar2lunar(
+          expiryDateObj.getFullYear(),
+          expiryDateObj.getMonth() + 1,
+          expiryDateObj.getDate()
+        )
+      : null;
+
+  let statusEmoji = '📅';
+  let statusText = `将在 ${sub.daysRemaining} 天后到期`;
+  let compactStatusText = `📅 还有${sub.daysRemaining}天`;
+  let isWarning = false;
+  let statusColor = '#4caf50';
+
+  if (sub.daysRemaining === 0) {
+    statusEmoji = '⚠️';
+    statusText = '今天到期！';
+    compactStatusText = '⚠️ 今天到期！';
+    isWarning = true;
+    statusColor = '#ff9800';
+  } else if (sub.daysRemaining !== undefined && sub.daysRemaining < 0) {
+    statusEmoji = '🚨';
+    statusText = `已过期 ${Math.abs(sub.daysRemaining)} 天`;
+    compactStatusText = `🚨 已过期${Math.abs(sub.daysRemaining)}天`;
+    isWarning = true;
+    statusColor = '#f44336';
+  }
+
+  return {
+    name: sub.name,
+    typeText,
+    periodText,
+    typeLine: `${typeText} ${periodText}`,
+    expiryText: formatTimeInTimezone(expiryDateObj, timezone, 'date'),
+    lunarText: lunarExpiry ? lunarExpiry.fullStr : '',
+    calendarType: sub.useLunar ? '农历' : '公历',
+    autoRenewText: sub.autoRenew ? '是' : '否',
+    statusEmoji,
+    statusText,
+    compactStatusText,
+    isWarning,
+    statusColor,
+    notes: sub.notes || '',
+  };
+}
+
+/**
  * 获取微信公众号 Access Token
  */
 async function getWeChatAccessToken(env: Env, config: WeChatOfficialAccountConfig): Promise<string | null> {
@@ -141,58 +217,22 @@ async function getWeChatAccessToken(env: Env, config: WeChatOfficialAccountConfi
  * 格式化通知内容
  */
 export function formatNotificationContent(subscriptions: Subscription[], config: Config): string {
-  const showLunar = config.showLunarGlobal === true;
   const timezone = config.timezone || 'UTC';
   let content = '';
 
   for (const sub of subscriptions) {
-    const typeText = getTypeText(sub);
-    const periodText = formatPeriodText(sub);
+    const v = buildSubscriptionView(sub, config);
+    const lunarLine = v.lunarText ? `\n农历日期: ${v.lunarText}` : '';
 
-    // 格式化到期日期（使用所选时区）
-    const expiryDateObj = new Date(sub.expiryDate);
-    const formattedExpiryDate = formatTimeInTimezone(expiryDateObj, timezone, 'date');
-
-    // 农历日期
-    let lunarExpiryText = '';
-    if (showLunar) {
-      const lunarExpiry = lunarCalendar.solar2lunar(expiryDateObj.getFullYear(), expiryDateObj.getMonth() + 1, expiryDateObj.getDate());
-      lunarExpiryText = lunarExpiry ? `\n农历日期: ${lunarExpiry.fullStr}` : '';
-    }
-
-    // 状态和到期时间
-    let statusText = '';
-    let statusEmoji = '';
-
-    // 计算剩余天数（需要根据时区重新计算，确保准确）
-    // 这里简单使用 sub.daysRemaining，假设调用前已更新
-    if (sub.daysRemaining === 0) {
-      statusEmoji = '⚠️';
-      statusText = '今天到期！';
-    } else if (sub.daysRemaining !== undefined && sub.daysRemaining < 0) {
-      statusEmoji = '🚨';
-      statusText = `已过期 ${Math.abs(sub.daysRemaining)} 天`;
-    } else {
-      statusEmoji = '📅';
-      statusText = `将在 ${sub.daysRemaining} 天后到期`;
-    }
-
-    // 获取日历类型和自动续期状态
-    const calendarType = sub.useLunar ? '农历' : '公历';
-    const autoRenewText = sub.autoRenew ? '是' : '否';
-
-    // 构建格式化的通知内容
-    const subscriptionContent = `${statusEmoji} **${sub.name}**
-类型: ${typeText} ${periodText}
-日历类型: ${calendarType}
-到期日期: ${formattedExpiryDate}${lunarExpiryText}
-自动续期: ${autoRenewText}
-到期状态: ${statusText}`;
+    const subscriptionContent = `${v.statusEmoji} **${v.name}**
+类型: ${v.typeLine}
+日历类型: ${v.calendarType}
+到期日期: ${v.expiryText}${lunarLine}
+自动续期: ${v.autoRenewText}
+到期状态: ${v.statusText}`;
 
     // 添加备注
-    const finalContent = sub.notes ?
-      subscriptionContent + `\n备注: ${sub.notes}` :
-      subscriptionContent;
+    const finalContent = v.notes ? subscriptionContent + `\n备注: ${v.notes}` : subscriptionContent;
 
     content += finalContent + '\n\n';
   }
@@ -208,67 +248,33 @@ export function formatNotificationContent(subscriptions: Subscription[], config:
  * 格式化企业微信 Markdown 内容 (支持颜色)
  */
 export function formatWeChatMarkdownContent(subscriptions: Subscription[], config: Config): string {
-  const showLunar = config.showLunarGlobal === true;
   const timezone = config.timezone || 'UTC';
   let content = '';
 
   for (const sub of subscriptions) {
-    const typeText = getTypeText(sub);
-    const periodText = formatPeriodText(sub);
-
-    // 格式化到期日期（使用所选时区）
-    const expiryDateObj = new Date(sub.expiryDate);
-    const formattedExpiryDate = formatTimeInTimezone(expiryDateObj, timezone, 'date');
-
-    // 农历日期
-    let lunarExpiryText = '';
-    if (showLunar) {
-      const lunarExpiry = lunarCalendar.solar2lunar(expiryDateObj.getFullYear(), expiryDateObj.getMonth() + 1, expiryDateObj.getDate());
-      lunarExpiryText = lunarExpiry ? `\n<font color="comment">农历日期:</font> ${lunarExpiry.fullStr}` : '';
-    }
-
-    // 状态和到期时间
-    let statusText = '';
-    let statusEmoji = '';
-    let isWarning = false;
-
-    // 计算剩余天数
-    if (sub.daysRemaining === 0) {
-      statusEmoji = '⚠️';
-      statusText = '今天到期！';
-      isWarning = true;
-    } else if (sub.daysRemaining !== undefined && sub.daysRemaining < 0) {
-      statusEmoji = '🚨';
-      statusText = `已过期 ${Math.abs(sub.daysRemaining)} 天`;
-      isWarning = true;
-    } else {
-      statusEmoji = '📅';
-      statusText = `将在 ${sub.daysRemaining} 天后到期`;
-    }
+    const v = buildSubscriptionView(sub, config);
+    const lunarLine = v.lunarText ? `\n<font color="comment">农历日期:</font> ${v.lunarText}` : '';
 
     // 对到期状态应用颜色
-    const finalStatusText = isWarning ? `<font color="warning">${statusText}</font>` : `<font color="info">${statusText}</font>`;
+    const finalStatusText = v.isWarning
+      ? `<font color="warning">${v.statusText}</font>`
+      : `<font color="info">${v.statusText}</font>`;
 
     // 标题颜色：警告状态用橙色，正常状态用绿色
-    const titleColor = isWarning ? 'warning' : 'info';
+    const titleColor = v.isWarning ? 'warning' : 'info';
 
-    // 获取日历类型和自动续期状态
-    const calendarType = sub.useLunar ? '农历' : '公历';
-    const autoRenewText = sub.autoRenew ? '是' : '否';
-
-    // 构建格式化的通知内容
     // 标签使用 comment (灰色) 颜色，标题和重要信息使用颜色高亮
-    const subscriptionContent = `${statusEmoji} <font color="${titleColor}">**${sub.name}**</font>
-<font color="comment">类型:</font> ${typeText} ${periodText}
-<font color="comment">日历类型:</font> ${calendarType}
-<font color="comment">到期日期:</font> **${formattedExpiryDate}**${lunarExpiryText}
-<font color="comment">自动续期:</font> ${autoRenewText}
+    const subscriptionContent = `${v.statusEmoji} <font color="${titleColor}">**${v.name}**</font>
+<font color="comment">类型:</font> ${v.typeLine}
+<font color="comment">日历类型:</font> ${v.calendarType}
+<font color="comment">到期日期:</font> **${v.expiryText}**${lunarLine}
+<font color="comment">自动续期:</font> ${v.autoRenewText}
 <font color="comment">到期状态:</font> ${finalStatusText}`;
 
     // 添加备注
-    const finalContent = sub.notes ?
-      subscriptionContent + `\n<font color="comment">备注:</font> ${sub.notes}` :
-      subscriptionContent;
+    const finalContent = v.notes
+      ? subscriptionContent + `\n<font color="comment">备注:</font> ${v.notes}`
+      : subscriptionContent;
 
     content += finalContent + '\n\n';
   }
@@ -289,24 +295,13 @@ export function formatWechatBotCompactContent(subscriptions: Subscription[], con
   let content = '';
 
   for (const sub of subscriptions) {
-    // 状态判断
-    let statusText = '';
-    if (sub.daysRemaining === 0) {
-      statusText = '⚠️ 今天到期！';
-    } else if (sub.daysRemaining !== undefined && sub.daysRemaining < 0) {
-      statusText = `🚨 已过期${Math.abs(sub.daysRemaining)}天`;
-    } else {
-      statusText = `📅 还有${sub.daysRemaining}天`;
-    }
-
-    // 到期日期
-    const formattedExpiryDate = formatTimeInTimezone(new Date(sub.expiryDate), timezone, 'date');
+    const v = buildSubscriptionView(sub, config);
 
     // 备注（可选，有就显示）
-    const notesText = sub.notes ? ` | ${sub.notes}` : '';
+    const notesText = v.notes ? ` | ${v.notes}` : '';
 
     // 每条订阅一行：服务名 + 到期日 + 状态 + 备注
-    content += `${sub.name} ${formattedExpiryDate} ${statusText}${notesText}\n`;
+    content += `${v.name} ${v.expiryText} ${v.compactStatusText}${notesText}\n`;
   }
 
   // 添加发送时间
@@ -320,48 +315,18 @@ export function formatWechatBotCompactContent(subscriptions: Subscription[], con
  * 格式化 WeNotify Edge 结构化通知内容 (JSON)
  */
 export function formatWeNotifyStructuredContent(subscriptions: Subscription[], config: Config): string {
-  const showLunar = config.showLunarGlobal === true;
-  const timezone = config.timezone || 'UTC';
-
-  const items = subscriptions.map(sub => {
-    const typeText = getTypeText(sub);
-    const periodText = formatPeriodText(sub);
-
-    const expiryDateObj = new Date(sub.expiryDate);
-    const formattedExpiryDate = formatTimeInTimezone(expiryDateObj, timezone, 'date');
-
-    let lunarExpiryText = '';
-    if (showLunar) {
-      const lunarExpiry = lunarCalendar.solar2lunar(expiryDateObj.getFullYear(), expiryDateObj.getMonth() + 1, expiryDateObj.getDate());
-      lunarExpiryText = lunarExpiry ? lunarExpiry.fullStr : '';
-    }
-
-    let statusText = '';
-    let statusColor = '#4caf50'; // default green
-
-    if (sub.daysRemaining === 0) {
-      statusText = '今天到期！';
-      statusColor = '#ff9800'; // orange
-    } else if (sub.daysRemaining !== undefined && sub.daysRemaining < 0) {
-      statusText = `已过期 ${Math.abs(sub.daysRemaining)} 天`;
-      statusColor = '#f44336'; // red
-    } else {
-      statusText = `将在 ${sub.daysRemaining} 天后到期`;
-    }
-
-    const calendarType = sub.useLunar ? '农历' : '公历';
-    const autoRenewText = sub.autoRenew ? '是' : '否';
-
+  const items = subscriptions.map((sub) => {
+    const v = buildSubscriptionView(sub, config);
     return {
-      name: sub.name,
-      type: `${typeText} ${periodText}`,
-      calendarType: calendarType,
-      expiryDate: formattedExpiryDate,
-      lunarDate: lunarExpiryText,
-      autoRenew: autoRenewText,
-      statusText: statusText,
-      statusColor: statusColor,
-      notes: sub.notes || ''
+      name: v.name,
+      type: v.typeLine,
+      calendarType: v.calendarType,
+      expiryDate: v.expiryText,
+      lunarDate: v.lunarText,
+      autoRenew: v.autoRenewText,
+      statusText: v.statusText,
+      statusColor: v.statusColor,
+      notes: v.notes,
     };
   });
 
@@ -369,94 +334,79 @@ export function formatWeNotifyStructuredContent(subscriptions: Subscription[], c
 }
 
 /**
- * 分发 WeNotify 通知内容
+ * 通用分发：把每条订阅投递到它的目标集合；没有专属目标时回落到全局目标。
+ * 三个渠道（WeNotify / 企微机器人 / 邮件）原本各写一份完全相同的循环，现统一到这里。
  */
-export function distributeWeNotifyNotifications(subscriptions: Subscription[], config: Config): Map<string, Subscription[]> {
+function distribute(
+  subscriptions: Subscription[],
+  resolveTargets: (sub: Subscription) => string[],
+  fallbackTargets: string[]
+): Map<string, Subscription[]> {
   const distribution = new Map<string, Subscription[]>();
-  const globalUserIds = (config.wenotify?.userid || '').split(/[,;|]/).map(s => s.trim()).filter(Boolean);
+  const fallback = fallbackTargets.length > 0 ? fallbackTargets : [''];
 
   for (const sub of subscriptions) {
-    let targets: string[] = [];
-    if (sub.weNotifyUserIds) {
-      targets = sub.weNotifyUserIds.split(/[,;|]/).map(s => s.trim()).filter(Boolean);
-    }
-
-    if (targets.length === 0) {
-      targets = globalUserIds.length > 0 ? globalUserIds : [''];
-    }
-
-    for (const userId of targets) {
-      if (!distribution.has(userId)) {
-        distribution.set(userId, []);
-      }
-      distribution.get(userId)!.push(sub);
+    const own = resolveTargets(sub);
+    const targets = own.length > 0 ? own : fallback;
+    for (const target of targets) {
+      const bucket = distribution.get(target);
+      if (bucket) bucket.push(sub);
+      else distribution.set(target, [sub]);
     }
   }
   return distribution;
+}
+
+/** 按 `,` `;` `|` 拆分目标列表 */
+function splitTargets(value: string | undefined): string[] {
+  return (value || '')
+    .split(/[,;|]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/**
+ * 分发 WeNotify 通知内容
+ */
+export function distributeWeNotifyNotifications(subscriptions: Subscription[], config: Config): Map<string, Subscription[]> {
+  const globalUserIds = splitTargets(config.wenotify?.userid);
+  return distribute(subscriptions, (sub) => splitTargets(sub.weNotifyUserIds), globalUserIds);
 }
 
 /**
  * 分发企微机器人通知内容
  */
 export function distributeWechatBotNotifications(subscriptions: Subscription[], config: Config): Map<string, Subscription[]> {
-  const distribution = new Map<string, Subscription[]>();
-  const globalWebhooks = (config.wechatBot?.webhook || '').split('|').map(s => s.trim()).filter(Boolean);
+  const globalWebhooks = (config.wechatBot?.webhook || '')
+    .split('|')
+    .map((s) => s.trim())
+    .filter(Boolean);
 
-  for (const sub of subscriptions) {
-    let targets: string[] = [];
-    if (sub.wechatBotKeys) {
-      const targetKeys = sub.wechatBotKeys.split(/[,;|]/).map(s => s.trim()).filter(Boolean);
+  return distribute(
+    subscriptions,
+    (sub) => {
+      const targetKeys = splitTargets(sub.wechatBotKeys);
+      if (targetKeys.length === 0) return [];
       // 匹配包含对应 Key 的 Webhook
-      targets = globalWebhooks.filter(url => {
+      return globalWebhooks.filter((url) => {
         try {
-          const urlObj = new URL(url);
-          const key = urlObj.searchParams.get('key');
-          return key && targetKeys.includes(key);
+          const key = new URL(url).searchParams.get('key');
+          return !!key && targetKeys.includes(key);
         } catch {
           return false;
         }
       });
-    }
-
-    if (targets.length === 0) {
-      targets = globalWebhooks.length > 0 ? globalWebhooks : [''];
-    }
-
-    for (const url of targets) {
-      if (!distribution.has(url)) {
-        distribution.set(url, []);
-      }
-      distribution.get(url)!.push(sub);
-    }
-  }
-  return distribution;
+    },
+    globalWebhooks
+  );
 }
 
 /**
  * 分发邮件通知内容
  */
 export function distributeEmailNotifications(subscriptions: Subscription[], config: Config): Map<string, Subscription[]> {
-  const distribution = new Map<string, Subscription[]>();
-  const globalEmails = (config.email?.toEmail || '').split(/[,;|]/).map(s => s.trim()).filter(Boolean);
-
-  for (const sub of subscriptions) {
-    let targets: string[] = [];
-    if (sub.emailAddresses) {
-      targets = sub.emailAddresses.split(/[,;|]/).map(s => s.trim()).filter(Boolean);
-    }
-
-    if (targets.length === 0) {
-      targets = globalEmails.length > 0 ? globalEmails : [''];
-    }
-
-    for (const email of targets) {
-      if (!distribution.has(email)) {
-        distribution.set(email, []);
-      }
-      distribution.get(email)!.push(sub);
-    }
-  }
-  return distribution;
+  const globalEmails = splitTargets(config.email?.toEmail);
+  return distribute(subscriptions, (sub) => splitTargets(sub.emailAddresses), globalEmails);
 }
 
 /**
@@ -480,136 +430,187 @@ function chunkMessage(content: string, limit: number = 1000): string[] {
   return chunks;
 }
 
+interface ChannelTask {
+  channel: string;
+  run: () => Promise<boolean>;
+  successLog: string;
+  failureLog: string;
+}
+
+/** 去掉 Markdown 标记，供不支持富文本的渠道使用 */
+function stripMarkdown(content: string): string {
+  return content.replace(/(\**|\*|##|#|`)/g, '');
+}
+
 /**
  * 发送通知到所有启用的渠道
+ *
+ * 8 个渠道并行扇出：任一渠道超时/重试不再拖住其它渠道。
+ * 原实现逐个 `await`，典型墙钟 2–12 秒、最坏 192 秒；并行后为最慢单渠道耗时。
+ * 各渠道内部的重试与错误语义保持不变。
  */
-export async function sendNotificationToAllChannels(title: string, commonContent: string, config: Config, env: Env | null = null, logPrefix = '[定时任务]', subscriptions: Subscription[] | null = null): Promise<void> {
+export async function sendNotificationToAllChannels(
+  title: string,
+  commonContent: string,
+  config: Config,
+  env: Env | null = null,
+  logPrefix = '[定时任务]',
+  subscriptions: Subscription[] | null = null
+): Promise<void> {
   if (!config.enabledNotifiers || config.enabledNotifiers.length === 0) {
     console.log(`${logPrefix} 未启用任何通知渠道。`);
     return;
   }
 
-  const results: { channel: string; success: boolean }[] = [];
+  const tasks: ChannelTask[] = [];
+  const enabled = (name: string): boolean => config.enabledNotifiers.includes(name);
+  const hasSubs = !!subscriptions && subscriptions.length > 0;
 
-  if (config.enabledNotifiers.includes('notifyx')) {
-    const notifyxContent = `## ${title}\n\n${commonContent}`;
-    const success = await sendNotifyXNotification(title, notifyxContent, `订阅提醒`, config);
-    results.push({ channel: 'notifyx', success });
-    console.log(`${logPrefix} 发送NotifyX通知 ${success ? '成功' : '失败'}`);
+  if (enabled('notifyx')) {
+    tasks.push({
+      channel: 'notifyx',
+      run: () => sendNotifyXNotification(title, `## ${title}\n\n${commonContent}`, `订阅提醒`, config),
+      successLog: '成功',
+      failureLog: '失败',
+    });
   }
-  if (config.enabledNotifiers.includes('wenotify')) {
-    let success = false;
-    // 如果有订阅数据，执行分发逻辑
-    if (subscriptions && subscriptions.length > 0) {
-      const distribution = distributeWeNotifyNotifications(subscriptions, config);
-      for (const [userId, items] of distribution.entries()) {
-        const userContent = formatWeNotifyStructuredContent(items, config);
-        const target = userId === '' ? undefined : userId;
-        const s = await sendWeNotifyEdgeNotification(title, userContent, config, false, target);
-        if (s) success = true;
-      }
-    } else {
-      // 无订阅数据（如测试、报警），发送给全局用户
-      const globalUserIds = (config.wenotify?.userid || '').split(/[,;|]/).map(s => s.trim()).filter(Boolean);
-      if (globalUserIds.length === 0) globalUserIds.push(''); // Default
 
-      let content = commonContent.replace(/(\**|\*|##|#|`)/g, '');
-      // 对于报警或测试，可以保留一些格式或直接发送
-
-      for (const userId of globalUserIds) {
-        const target = userId === '' ? undefined : userId;
-        const s = await sendWeNotifyEdgeNotification(title, content, config, false, target);
-        if (s) success = true;
-      }
-    }
-    results.push({ channel: 'wenotify', success });
-    console.log(`${logPrefix} 发送WeNotify Edge通知 ${success ? '成功' : '部分/全部失败'}`);
-  }
-  if (config.enabledNotifiers.includes('wechatOfficialAccount')) {
-    const content = commonContent.replace(/(\**|\*|##|#|`)/g, '');
-    const success = await sendWeChatOfficialAccountNotification(title, content, config, env);
-    results.push({ channel: 'wechatOfficialAccount', success });
-    console.log(`${logPrefix} 发送微信公众号通知 ${success ? '成功' : '失败'}`);
-  }
-  if (config.enabledNotifiers.includes('telegram')) {
-    const telegramContent = `*${title}*\n\n${commonContent}`;
-    const success = await sendTelegramNotification(telegramContent, config);
-    results.push({ channel: 'telegram', success });
-    console.log(`${logPrefix} 发送Telegram通知 ${success ? '成功' : '失败'}`);
-  }
-  if (config.enabledNotifiers.includes('webhook')) {
-    const webhookContent = commonContent.replace(/(\**|\*|##|#|`)/g, '');
-    const success = await sendWebhookNotification(title, webhookContent, config);
-    results.push({ channel: 'webhook', success });
-    console.log(`${logPrefix} 发送企业微信应用通知 ${success ? '成功' : '失败'}`);
-  }
-  if (config.enabledNotifiers.includes('wechatbot')) {
-    let success = false;
-    if (subscriptions && subscriptions.length > 0) {
-      const distribution = distributeWechatBotNotifications(subscriptions, config);
-      for (const [url, items] of distribution.entries()) {
-        let wechatbotContent;
-        if (config.wechatBot?.msgType === 'markdown') {
-          // markdown 模式使用详细格式，并在发送时自动切片
-          wechatbotContent = formatWeChatMarkdownContent(items, config);
+  if (enabled('wenotify')) {
+    tasks.push({
+      channel: 'wenotify',
+      run: async () => {
+        const sends: Promise<boolean>[] = [];
+        if (hasSubs) {
+          for (const [userId, items] of distributeWeNotifyNotifications(subscriptions!, config).entries()) {
+            const userContent = formatWeNotifyStructuredContent(items, config);
+            const target = userId === '' ? undefined : userId;
+            sends.push(sendWeNotifyEdgeNotification(title, userContent, config, false, target));
+          }
         } else {
-          // 纯文本下也使用详细格式，利用切片机制避免微信端截断和显示异常
-          wechatbotContent = formatNotificationContent(items, config);
+          // 无订阅数据（如测试、报警），发送给全局用户
+          const globalUserIds = splitTargets(config.wenotify?.userid);
+          if (globalUserIds.length === 0) globalUserIds.push('');
+          const content = stripMarkdown(commonContent);
+          for (const userId of globalUserIds) {
+            const target = userId === '' ? undefined : userId;
+            sends.push(sendWeNotifyEdgeNotification(title, content, config, false, target));
+          }
         }
-        const target = url === '' ? undefined : url;
-        const s = await sendWechatBotNotification(title, wechatbotContent, config, target);
-        if (s) success = true;
-      }
-    } else {
-      const globalWebhooks = (config.wechatBot?.webhook || '').split('|').map(s => s.trim()).filter(Boolean);
-      if (globalWebhooks.length === 0) globalWebhooks.push('');
-      const wechatbotContent = commonContent.replace(/(\**|\*|##|#|`)/g, '').slice(0, 500);
-      for (const url of globalWebhooks) {
-        const target = url === '' ? undefined : url;
-        const s = await sendWechatBotNotification(title, wechatbotContent, config, target);
-        if (s) success = true;
-      }
-    }
-    results.push({ channel: 'wechatbot', success });
-    console.log(`${logPrefix} 发送企业微信机器人通知 ${success ? '成功' : '部分/全部失败'}`);
-  }
-  if (config.enabledNotifiers.includes('email')) {
-    let success = false;
-    if (subscriptions && subscriptions.length > 0) {
-      const distribution = distributeEmailNotifications(subscriptions, config);
-      for (const [email, items] of distribution.entries()) {
-        const emailContent = formatNotificationContent(items, config);
-        const target = email === '' ? undefined : email;
-        const s = await sendEmailNotification(title, emailContent, config, target);
-        if (s) success = true;
-      }
-    } else {
-      const globalEmails = (config.email?.toEmail || '').split(/[,;|]/).map(s => s.trim()).filter(Boolean);
-      if (globalEmails.length === 0) globalEmails.push('');
-      const emailContent = commonContent.replace(/(\**|\*|##|#|`)/g, '');
-      for (const email of globalEmails) {
-        const target = email === '' ? undefined : email;
-        const s = await sendEmailNotification(title, emailContent, config, target);
-        if (s) success = true;
-      }
-    }
-    results.push({ channel: 'email', success });
-    console.log(`${logPrefix} 发送邮件通知 ${success ? '成功' : '部分/全部失败'}`);
-  }
-  if (config.enabledNotifiers.includes('bark')) {
-    const barkContent = commonContent.replace(/(\**|\*|##|#|`)/g, '');
-    const success = await sendBarkNotification(title, barkContent, config);
-    results.push({ channel: 'bark', success });
-    console.log(`${logPrefix} 发送Bark通知 ${success ? '成功' : '失败'}`);
+        return anySuccess(await Promise.allSettled(sends));
+      },
+      successLog: '成功',
+      failureLog: '部分/全部失败',
+    });
   }
 
-  const failures = results.filter(r => !r.success);
+  if (enabled('wechatOfficialAccount')) {
+    tasks.push({
+      channel: 'wechatOfficialAccount',
+      run: () => sendWeChatOfficialAccountNotification(title, stripMarkdown(commonContent), config, env),
+      successLog: '成功',
+      failureLog: '失败',
+    });
+  }
+
+  if (enabled('telegram')) {
+    tasks.push({
+      channel: 'telegram',
+      run: () => sendTelegramNotification(`*${title}*\n\n${commonContent}`, config),
+      successLog: '成功',
+      failureLog: '失败',
+    });
+  }
+
+  if (enabled('webhook')) {
+    tasks.push({
+      channel: 'webhook',
+      run: () => sendWebhookNotification(title, stripMarkdown(commonContent), config),
+      successLog: '成功',
+      failureLog: '失败',
+    });
+  }
+
+  if (enabled('wechatbot')) {
+    tasks.push({
+      channel: 'wechatbot',
+      run: async () => {
+        const sends: Promise<boolean>[] = [];
+        if (hasSubs) {
+          for (const [url, items] of distributeWechatBotNotifications(subscriptions!, config).entries()) {
+            // markdown 模式使用详细格式；纯文本也用详细格式，靠切片机制避免微信端截断
+            const content =
+              config.wechatBot?.msgType === 'markdown'
+                ? formatWeChatMarkdownContent(items, config)
+                : formatNotificationContent(items, config);
+            sends.push(sendWechatBotNotification(title, content, config, url === '' ? undefined : url));
+          }
+        } else {
+          const globalWebhooks = (config.wechatBot?.webhook || '')
+            .split('|')
+            .map((s) => s.trim())
+            .filter(Boolean);
+          if (globalWebhooks.length === 0) globalWebhooks.push('');
+          const content = stripMarkdown(commonContent).slice(0, 500);
+          for (const url of globalWebhooks) {
+            sends.push(sendWechatBotNotification(title, content, config, url === '' ? undefined : url));
+          }
+        }
+        return anySuccess(await Promise.allSettled(sends));
+      },
+      successLog: '成功',
+      failureLog: '部分/全部失败',
+    });
+  }
+
+  if (enabled('email')) {
+    tasks.push({
+      channel: 'email',
+      run: async () => {
+        const sends: Promise<boolean>[] = [];
+        if (hasSubs) {
+          for (const [email, items] of distributeEmailNotifications(subscriptions!, config).entries()) {
+            const content = formatNotificationContent(items, config);
+            sends.push(sendEmailNotification(title, content, config, email === '' ? undefined : email));
+          }
+        } else {
+          const globalEmails = splitTargets(config.email?.toEmail);
+          if (globalEmails.length === 0) globalEmails.push('');
+          const content = stripMarkdown(commonContent);
+          for (const email of globalEmails) {
+            sends.push(sendEmailNotification(title, content, config, email === '' ? undefined : email));
+          }
+        }
+        return anySuccess(await Promise.allSettled(sends));
+      },
+      successLog: '成功',
+      failureLog: '部分/全部失败',
+    });
+  }
+
+  if (enabled('bark')) {
+    tasks.push({
+      channel: 'bark',
+      run: () => sendBarkNotification(title, stripMarkdown(commonContent), config),
+      successLog: '成功',
+      failureLog: '失败',
+    });
+  }
+
+  const settled = await Promise.allSettled(tasks.map((task) => task.run()));
+  const results = tasks.map((task, index) => {
+    const outcome = settled[index];
+    const success = outcome.status === 'fulfilled' && outcome.value === true;
+    console.log(`${logPrefix} 发送${CHANNEL_LABELS[task.channel] || task.channel}通知 ${success ? task.successLog : task.failureLog}`);
+    return { channel: task.channel, success };
+  });
+
+  const failures = results.filter((r) => !r.success);
   if (failures.length > 0 && env?.SUBSCRIPTIONS_KV) {
     const payload: FailureLogEntry = {
       timestamp: new Date().toISOString(),
       title,
       failures,
-      successes: results.filter(r => r.success)
+      successes: results.filter((r) => r.success),
     };
     try {
       const id = Date.now();
@@ -618,7 +619,7 @@ export async function sendNotificationToAllChannels(title: string, commonContent
       const idxRaw = await env.SUBSCRIPTIONS_KV.get('reminder_failure_index');
       let idx: FailureLogIndex[] = [];
       if (idxRaw) {
-        try { idx = JSON.parse(idxRaw) || []; } catch { }
+        try { idx = JSON.parse(idxRaw) || []; } catch { /* 索引损坏则重建 */ }
       }
       idx.push({ key, id });
       idx = idx.slice(-100);
@@ -649,6 +650,22 @@ export async function sendNotificationToAllChannels(title: string, commonContent
     }
   }
 }
+
+/** 任一子任务成功即视为该渠道成功（与原 per-target 聚合语义一致） */
+function anySuccess(results: PromiseSettledResult<boolean>[]): boolean {
+  return results.some((r) => r.status === 'fulfilled' && r.value === true);
+}
+
+const CHANNEL_LABELS: Record<string, string> = {
+  notifyx: 'NotifyX',
+  wenotify: 'WeNotify Edge',
+  wechatOfficialAccount: '微信公众号',
+  telegram: 'Telegram',
+  webhook: '企业微信应用',
+  wechatbot: '企业微信机器人',
+  email: '邮件',
+  bark: 'Bark',
+};
 
 // Telegram
 export async function sendTelegramNotification(message: string, config: Config): Promise<boolean> {
