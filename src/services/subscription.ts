@@ -1,7 +1,8 @@
 import { Subscription, Env } from '../types';
 import { lunarBiz, lunarCalendar } from '../utils/lunar';
 import { getConfig } from '../utils/config';
-import { getCurrentTimeInTimezone } from '../utils/date';
+import { getCurrentTimeInTimezone, dayDiffInTimezone } from '../utils/date';
+import { collectSlots, readSlots, writeSlots } from '../utils/reminderTimes';
 import { CONFIG } from '../config/constants';
 
 /**
@@ -62,29 +63,42 @@ export class SubscriptionService {
   async getAllSubscriptions(): Promise<Subscription[]> {
     if (!this.env.SUBSCRIPTIONS_KV) return [];
     const ids = await this.getOrRebuildIndexIds();
-    return this.getByIds(ids);
+    const { subscriptions, missingIds } = await this.getByIds(ids);
+    // 读时自愈：索引里有、数据已不存在的孤儿条目顺手剔除（只多 1 次写，且仅异常时发生）
+    if (missingIds.length > 0) {
+      const alive = new Set(ids);
+      for (const id of missingIds) alive.delete(id);
+      await this.env.SUBSCRIPTIONS_KV.put('subscriptions:index', JSON.stringify([...alive]));
+    }
+    return subscriptions;
   }
 
-  /** 按 id 批量读取订阅（仅使用 KV get） */
-  private async getByIds(ids: string[]): Promise<Subscription[]> {
+  /** 按 id 批量读取订阅（仅使用 KV get）；同时回报索引中已无数据的 id */
+  private async getByIds(
+    ids: string[]
+  ): Promise<{ subscriptions: Subscription[]; missingIds: string[] }> {
     const subscriptions: Subscription[] = [];
+    const missingIds: string[] = [];
     const BATCH_SIZE = CONFIG.BATCH.SUBSCRIPTION_BATCH_SIZE;
     for (let i = 0; i < ids.length; i += BATCH_SIZE) {
       const batch = ids.slice(i, i + BATCH_SIZE);
       const results = await Promise.all(
         batch.map((id) => this.env.SUBSCRIPTIONS_KV.get('subscription:' + id))
       );
-      for (const result of results) {
-        if (result !== null) {
-          try {
-            subscriptions.push(JSON.parse(result) as Subscription);
-          } catch {
-            // 忽略解析错误
-          }
+      for (let j = 0; j < results.length; j++) {
+        const result = results[j];
+        if (result === null) {
+          missingIds.push(batch[j]);
+          continue;
+        }
+        try {
+          subscriptions.push(JSON.parse(result) as Subscription);
+        } catch {
+          missingIds.push(batch[j]);
         }
       }
     }
-    return subscriptions;
+    return { subscriptions, missingIds };
   }
 
   /**
@@ -141,10 +155,52 @@ export class SubscriptionService {
   }
 
   async getSubscription(id: string): Promise<Subscription | undefined> {
-    const s = await this.env.SUBSCRIPTIONS_KV.get('subscription:' + id);
-    if (s) return JSON.parse(s) as Subscription;
-    const subscriptions = await this.getAllSubscriptions();
-    return subscriptions.find(s => s.id === id);
+    if (!this.env.SUBSCRIPTIONS_KV) return undefined;
+    const raw = await this.env.SUBSCRIPTIONS_KV.get('subscription:' + id);
+    if (!raw) return undefined;
+    try {
+      return JSON.parse(raw) as Subscription;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * 重算并落盘提醒时刻集合（`reminder:times`）。
+   * 在配置保存、订阅增删改/启停后调用；写路径本来就要读配置与索引，代价可接受。
+   */
+  async syncReminderSlots(): Promise<string[]> {
+    if (!this.env.SUBSCRIPTIONS_KV) return [];
+    const [config, subscriptions] = await Promise.all([
+      getConfig(this.env),
+      this.getAllSubscriptions(),
+    ]);
+    return writeSlots(this.env.SUBSCRIPTIONS_KV, collectSlots(config, subscriptions));
+  }
+
+  /** 读取提醒时刻集合；缺失时按当前数据重建一次（自愈）。 */
+  async getReminderSlots(): Promise<string[]> {
+    if (!this.env.SUBSCRIPTIONS_KV) return [];
+    const cached = await readSlots(this.env.SUBSCRIPTIONS_KV);
+    if (cached) return cached;
+    return this.syncReminderSlots();
+  }
+
+  /**
+   * 列表页数据：附带服务端按配置时区算出的剩余天数。
+   * 客户端算会因为浏览器时区与配置时区不一致而差 1 天。
+   */
+  async listWithDaysRemaining(): Promise<Subscription[]> {
+    const [subscriptions, config] = await Promise.all([
+      this.getAllSubscriptions(),
+      getConfig(this.env),
+    ]);
+    const timezone = config.timezone || 'UTC';
+    const now = getCurrentTimeInTimezone(timezone);
+    return subscriptions.map((sub) => ({
+      ...sub,
+      daysRemaining: dayDiffInTimezone(sub.expiryDate, now, timezone),
+    }));
   }
 
   async createSubscription(subscription: Partial<Subscription>): Promise<{ success: boolean; message?: string; subscription?: Subscription }> {
@@ -186,6 +242,8 @@ export class SubscriptionService {
         id: (typeof crypto !== 'undefined' && 'randomUUID' in crypto) ? crypto.randomUUID() : Date.now().toString(),
         name: subscription.name,
         customType: subscription.customType || '',
+        country: subscription.country || '',
+        phone: subscription.phone || '',
         startDate: subscription.startDate || null,
         expiryDate: subscription.expiryDate,
         periodValue: subscription.periodValue || 1,
@@ -208,6 +266,7 @@ export class SubscriptionService {
         ids.push(newSubscription.id);
         await this.env.SUBSCRIPTIONS_KV.put('subscriptions:index', JSON.stringify(ids));
       }
+      await this.syncReminderSlots();
       return { success: true, subscription: newSubscription };
     } catch (error: unknown) {
       console.error("创建订阅异常：", error);
@@ -257,6 +316,8 @@ export class SubscriptionService {
         ...current,
         name: subscription.name,
         customType: subscription.customType || current.customType || '',
+        country: subscription.country !== undefined ? subscription.country : current.country,
+        phone: subscription.phone !== undefined ? subscription.phone : current.phone,
         startDate: subscription.startDate || current.startDate,
         expiryDate: subscription.expiryDate,
         periodValue: subscription.periodValue || current.periodValue || 1,
@@ -272,6 +333,7 @@ export class SubscriptionService {
       };
 
       await this.env.SUBSCRIPTIONS_KV.put('subscription:' + id, JSON.stringify(updated));
+      await this.syncReminderSlots();
       return { success: true, subscription: updated };
     } catch (error: unknown) {
       const errorMessage = error instanceof Error ? error.message : '更新订阅失败';
@@ -289,6 +351,7 @@ export class SubscriptionService {
       await this.env.SUBSCRIPTIONS_KV.delete('subscription:' + id);
       const newIds = ids.filter((x) => x !== id);
       await this.env.SUBSCRIPTIONS_KV.put('subscriptions:index', JSON.stringify(newIds));
+      await this.syncReminderSlots();
       return { success: true };
     } catch (error: unknown) {
       return { success: false, message: '删除订阅失败' };
@@ -305,6 +368,7 @@ export class SubscriptionService {
         updatedAt: new Date().toISOString()
       };
       await this.env.SUBSCRIPTIONS_KV.put('subscription:' + id, JSON.stringify(updated));
+      await this.syncReminderSlots();
       return { success: true, subscription: updated };
     } catch (error: unknown) {
       return { success: false, message: '更新状态失败' };
@@ -317,7 +381,7 @@ export class SubscriptionService {
     const timezone = config.timezone || 'UTC';
     const currentTime = getCurrentTimeInTimezone(timezone);
 
-    // Normalize current time to start of day for accurate day calculation
+    // 续期基准取"配置时区的当天零点"，与提醒判定保持同一套日历口径
     const today = new Date(currentTime);
     today.setHours(0, 0, 0, 0);
 
@@ -329,13 +393,8 @@ export class SubscriptionService {
 
       const expiryDate = new Date(sub.expiryDate);
 
-      // Calculate days remaining
-      // For calculation, we need to compare dates without time component
-      const expiryCheck = new Date(expiryDate);
-      expiryCheck.setHours(0, 0, 0, 0);
-
-      const diffTime = expiryCheck.getTime() - today.getTime();
-      const daysRemaining = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+      // 按配置时区的自然日计算剩余天数，避免非 UTC 用户出现 ±1 天偏差
+      const daysRemaining = dayDiffInTimezone(expiryDate, currentTime, timezone);
 
       // Check for auto-renewal if expired
       if (daysRemaining < 0 && sub.autoRenew) {
@@ -355,17 +414,8 @@ export class SubscriptionService {
         sub.updatedAt = new Date().toISOString();
         await this.env.SUBSCRIPTIONS_KV.put('subscription:' + sub.id, JSON.stringify(sub));
 
-        // Recalculate days remaining for the renewed subscription
-        const newExpiry = new Date(sub.expiryDate);
-        newExpiry.setHours(0, 0, 0, 0);
-        const newDiff = newExpiry.getTime() - today.getTime();
-        const newDaysRemaining = Math.ceil(newDiff / (1000 * 60 * 60 * 24));
-
-        // Add to notifications as "Renewed" or just status update?
-        // Usually we want to notify that it was renewed or is now due in X days.
-        // If it's renewed, it might be far in future, so maybe no notification unless reminderDays matches.
-        // But if we want to notify "Renewed", we might need a special flag.
-        // For now, let's just check against reminderDays again.
+        // 续期后按同一口径重算剩余天数
+        const newDaysRemaining = dayDiffInTimezone(sub.expiryDate, currentTime, timezone);
 
         if (newDaysRemaining <= (sub.reminderDays || 7) && newDaysRemaining >= 0) {
           notifications.push({ subscription: sub, daysUntil: newDaysRemaining });
