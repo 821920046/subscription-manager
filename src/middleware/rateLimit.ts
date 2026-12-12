@@ -3,8 +3,6 @@
  * 使用 Cloudflare KV 实现分布式速率限制
  */
 
-import { CONFIG } from '../config/constants';
-
 /**
  * 速率限制配置
  */
@@ -115,42 +113,3 @@ export function getClientIP(request: Request): string {
     'unknown'
   );
 }
-
-/**
- * 创建速率限制响应
- * 
- * @param result - 速率限制结果
- * @param message - 错误消息
- * @returns HTTP 响应
- */
-export function createRateLimitResponse(
-  result: RateLimitResult,
-  message: string = '请求过于频繁，请稍后再试'
-): Response {
-  return new Response(
-    JSON.stringify({
-      success: false,
-      message,
-      retryAfter: Math.ceil((result.resetTime - Date.now()) / 1000),
-    }),
-    {
-      status: 429,
-      headers: {
-        'Content-Type': 'application/json',
-        'X-RateLimit-Limit': String(result.current),
-        'X-RateLimit-Remaining': String(result.remaining),
-        'X-RateLimit-Reset': String(result.resetTime),
-        'Retry-After': String(Math.ceil((result.resetTime - Date.now()) / 1000)),
-      },
-    }
-  );
-}
-
-/**
- * 预定义的速率限制配置
- */
-export const RATE_LIMITS = {
-  LOGIN: CONFIG.RATE_LIMIT.LOGIN,
-  API: CONFIG.RATE_LIMIT.API,
-  NOTIFY: CONFIG.RATE_LIMIT.NOTIFY,
-} as const;

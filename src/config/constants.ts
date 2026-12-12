@@ -66,21 +66,16 @@ export const CONFIG = {
         PERIOD_UNIT: 'month' as const,
         BARK_SERVER: 'https://api.day.app',
     },
-} as const;
 
-export const HTTP_STATUS = {
-    OK: 200,
-    CREATED: 201,
-    BAD_REQUEST: 400,
-    UNAUTHORIZED: 401,
-    FORBIDDEN: 403,
-    NOT_FOUND: 404,
-    TOO_MANY_REQUESTS: 429,
-    INTERNAL_SERVER_ERROR: 500,
-} as const;
-
-export const CONTENT_TYPE = {
-    JSON: 'application/json',
-    HTML: 'text/html; charset=utf-8',
-    TEXT: 'text/plain; charset=utf-8',
+    // 定时提醒调度
+    REMINDER: {
+        /** 默认全局提醒时刻（未配置 REMINDER_TIMES 时使用） */
+        DEFAULT_TIME: '08:00',
+        /** 补发窗口：alarm 迟到不超过该时长仍视为有效触发 */
+        CATCHUP_MS: 10 * 60 * 1000,
+        /** 心跳自愈：下次 alarm 早于 now - 该值则视为已丢失并重算 */
+        STALE_MS: 15 * 60 * 1000,
+        /** 已发送标记的 KV 保留时长（秒），用于幂等去重 */
+        SENT_MARKER_TTL: 2 * 24 * 60 * 60,
+    },
 } as const;

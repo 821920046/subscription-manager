@@ -15,24 +15,6 @@ export function getCurrentTimeInTimezone(_timezone = 'UTC'): Date {
   return new Date();
 }
 
-export function getTimestampInTimezone(timezone = 'UTC'): number {
-  return getCurrentTimeInTimezone(timezone).getTime();
-}
-
-export function convertUTCToTimezone(utcTime: string | number | Date, _timezone = 'UTC'): Date {
-  return new Date(utcTime);
-}
-
-export function calculateExpirationTime(expirationMinutes: number, timezone = 'UTC'): Date {
-  const currentTime = getCurrentTimeInTimezone(timezone);
-  return new Date(currentTime.getTime() + expirationMinutes * 60 * 1000);
-}
-
-export function isExpired(targetTime: string | number | Date, timezone = 'UTC'): boolean {
-  const currentTime = getCurrentTimeInTimezone(timezone);
-  return currentTime > new Date(targetTime);
-}
-
 /**
  * 获取某个时刻在指定时区下的年/月/日。
  */
@@ -168,11 +150,3 @@ export function formatTimezoneDisplay(timezone = 'UTC'): string {
   }
 }
 
-export function isValidTimezone(timezone: string): boolean {
-  try {
-    new Date().toLocaleString('en-US', { timeZone: timezone });
-    return true;
-  } catch {
-    return false;
-  }
-}

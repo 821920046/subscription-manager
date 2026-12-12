@@ -170,26 +170,3 @@ export function errorResponse(
     }
     return jsonResponse(data, status);
 }
-
-/**
- * 创建成功响应
- * 
- * @param data - 响应数据
- * @param message - 成功消息
- * @returns HTTP 响应
- */
-export function successResponse(
-    data?: unknown,
-    message?: string
-): Response {
-    const responseData: { success: true; message?: string; data?: unknown } = {
-        success: true,
-    };
-    if (message) {
-        responseData.message = message;
-    }
-    if (data !== undefined) {
-        responseData.data = data;
-    }
-    return jsonResponse(responseData);
-}

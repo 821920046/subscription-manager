@@ -2,6 +2,10 @@ export interface Subscription {
   id: string;
   name: string;
   customType?: string;
+  /** 运营商 / 归属国家（可选，旧数据为空时前端自动隐藏该行） */
+  country?: string;
+  /** 关联手机号（可选，列表内脱敏展示） */
+  phone?: string;
   startDate?: string | null;
   expiryDate: string; // ISO date string
   periodValue?: number;
@@ -18,12 +22,8 @@ export interface Subscription {
   emailAddresses?: string;
   createdAt?: string;
   updatedAt?: string;
-  daysRemaining?: number; // Runtime calculated field
-
-  // Legacy or alternative fields mapping (if needed)
-  // type?: 'solar' | 'lunar'; // Mapped to useLunar
-  // cycle?: ... // Mapped to periodValue/Unit
-  // notifyTime?: ... // Mapped to reminderDays
+  /** 服务端按配置时区计算的剩余自然日（运行时字段，不落库） */
+  daysRemaining?: number;
 }
 
 export interface ChannelConfig {
@@ -105,21 +105,8 @@ export interface Config {
 export interface Env {
   SUBSCRIPTIONS_KV: KVNamespace;
   JWT_SECRET?: string;
-}
-
-export interface User {
-  username: string;
-  iat: number;
-}
-
-export interface DebugInfo {
-  timestamp: string;
-  pathname: string;
-  kvBinding: boolean;
-  configExists: boolean;
-  adminUsername: string;
-  hasJwtSecret: boolean;
-  jwtSecretLength: number;
+  /** 精确提醒调度器（Durable Object 单例）；未绑定时自动退化为 cron 门控路径 */
+  REMINDER_SCHEDULER?: DurableObjectNamespace;
 }
 
 export interface KVListResult {
