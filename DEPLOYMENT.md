@@ -5,93 +5,146 @@
 ## 1. 准备工作
 
 *   **Cloudflare 账号**：如果您还没有，请在 [Cloudflare](https://dash.cloudflare.com/sign-up) 注册。
-*   **Node.js 环境**：确保您的本地环境已安装 Node.js (推荐版本 18.x 或 20.x)。
-*   **Wrangler CLI**：本项目使用 Wrangler 进行开发和部署。
+*   **Node.js 环境**：Node.js 18.x / 20.x。
+*   **Wrangler CLI**：项目已内置为 devDependency，无需全局安装。
 
-## 2. 配置 KV 存储 (必选)
+> 免费档即可运行：KV 免费额度 + Durable Object（SQLite 后端）免费额度足够单管理员使用。本项目**不需要**任何付费套餐或额外机器。
 
-本项目使用 Cloudflare KV 来存储订阅数据和配置。
+## 2. 配置 KV 存储（必选）
 
-1.  登录 [Cloudflare Dashboard](https://dash.cloudflare.com/)。
-2.  进入 **Workers & Pages** -> **KV**。
-3.  点击 **Create a namespace**。
-4.  命名为 `SUBSCRIPTIONS_KV` (或者您喜欢的名字)。
-5.  **记录下生成的 ID**，稍后需要用到。
+订阅数据与配置都存放在 Cloudflare KV。
 
-## 3. 修改配置文件
+```bash
+npx wrangler kv namespace create SUBSCRIPTIONS_KV
+```
 
-打开项目根目录下的 `wrangler.toml` 文件：
+命令会输出形如 `id = "a2827759fb114eb682d59a426c4c85b5"` 的结果，把该 ID 填入 `wrangler.toml` 对应环境的 `[[kv_namespaces]]`。
+
+## 3. 配置 Durable Object（推荐，用于准点提醒）
+
+提醒调度器是一个单例 Durable Object，负责在提醒时刻精确唤醒。`wrangler.toml` 已内置以下配置，**通常无需改动**：
+
+```toml
+[[durable_objects.bindings]]
+name = "REMINDER_SCHEDULER"
+class_name = "ReminderScheduler"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ReminderScheduler"]
+```
+
+注意：
+
+*   `new_sqlite_classes` 是免费档可用的 SQLite 后端；写成 `new_classes` 会要求付费套餐。
+*   该迁移标签 `v1` 在同一账号下**只需生效一次**，后续部署保持不变即可。
+*   若不想启用，删除上述绑定后系统会自动退化为 cron 门控路径：提醒仍会发送，但可能延后至多一小时。
+
+## 4. 修改 wrangler.toml
 
 ```toml
 name = "subscription-manager"
 main = "src/worker.ts"
-compatibility_date = "2024-01-01"
+compatibility_date = "2024-09-23"
+compatibility_flags = ["nodejs_compat"]
 
-[[env.production.kv_namespaces]]
+[[kv_namespaces]]
 binding = "SUBSCRIPTIONS_KV"
-id = "您的_KV_NAMESPACE_ID"  # 在这里填入您在第2步中获得的ID
+id = "您的_KV_NAMESPACE_ID"
+
+[[durable_objects.bindings]]
+name = "REMINDER_SCHEDULER"
+class_name = "ReminderScheduler"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ReminderScheduler"]
+
+[triggers]
+crons = ["0 * * * *"]   # 每小时心跳；准点提醒由 Durable Object alarm 负责
 ```
 
-## 4. 部署方式
+多环境（`env.staging` / `env.production`）各自需要**独立的 KV Namespace**，并且各自保留 `durable_objects` 与 `migrations` 段。
 
-### 方式 A：通过 GitHub Actions 自动化部署 (推荐)
+## 5. 部署方式
 
-本项目已配置 GitHub Actions 脚本。
+### 方式 A：通过 GitHub Actions 自动化部署（推荐）
 
 #### 1. 创建 Cloudflare API Token
 
-为了让 GitHub Actions 有权部署到您的账户，您需要创建一个具有特定权限的 Token：
-
 1.  登录 [Cloudflare Dashboard](https://dash.cloudflare.com/)。
-2.  点击右上角的 **个人资料图标 (Profile)** -> **我的设置 (My Profile)**。
-3.  在左侧菜单点击 **API 令牌 (API Tokens)**。
-4.  点击 **创建令牌 (Create Token)**。
-5.  在“API 令牌模板”中，点击 **使用模板 (Use template)** 旁边的 **编辑 Cloudflare Workers (Edit Cloudflare Workers)**。
-6.  **配置权限**（通常模板已默认选好，请确保包含以下内容）：
-    *   **账户 (Account)** - **Workers 脚本 (Workers Scripts)** - **编辑 (Edit)**
-    *   **账户 (Account)** - **Workers KV 存储 (Workers KV Storage)** - **编辑 (Edit)**
-    *   **用户 (User)** - **成员资格 (Memberships)** - **读取 (Read)**
-    *   **用户 (User)** - **用户详细信息 (User Details)** - **读取 (Read)**
-7.  在 **账户资源 (Account Resources)** 中选择 **所有账户 (All accounts)** 或者您的特定账户。
-8.  点击 **继续以显示摘要 (Continue to summary)** -> **创建令牌 (Create Token)**。
-9.  **立即复制并保存该令牌**（它只会出现一次）。
+2.  右上角 **个人资料图标** -> **我的设置 (My Profile)** -> **API 令牌 (API Tokens)**。
+3.  **创建令牌 (Create Token)** -> 使用模板 **编辑 Cloudflare Workers (Edit Cloudflare Workers)**。
+4.  **配置权限**（模板通常已默认选好，请确认包含）：
+    *   **账户** - **Workers 脚本** - **编辑**
+    *   **账户** - **Workers KV 存储** - **编辑**
+    *   **账户** - **Durable Objects** - **编辑**
+    *   **用户** - **成员资格** - **读取**
+    *   **用户** - **用户详细信息** - **读取**
+5.  **账户资源** 选择您的账户，**继续以显示摘要** -> **创建令牌**。
+6.  **立即复制并保存该令牌**（只出现一次）。
 
 #### 2. 配置 GitHub Secrets
 
-1.  在 GitHub 仓库中，进入 **Settings** -> **Secrets and variables** -> **Actions**。
-2.  新建以下 **Repository secrets**:
-    *   `CLOUDFLARE_API_TOKEN`: 填入您刚刚生成的 Token。
-    *   `CLOUDFLARE_ACCOUNT_ID`: 您的 Cloudflare 账户 ID（在 Dashboard 的 Workers 页面右侧可以看到）。
-    *   `CF_KV_ID` (可选): 如果您不想在代码里写 KV ID，可以在这里设置。
+在仓库 **Settings** -> **Secrets and variables** -> **Actions** 中新建：
+
+| Secret | 必填 | 说明 |
+| :--- | :---: | :--- |
+| `CLOUDFLARE_API_TOKEN` | ✅ | 上一步创建的 Token |
+| `CLOUDFLARE_ACCOUNT_ID` | ✅ | 账户 ID（Dashboard Workers 页面右侧可见） |
+| `CLOUDFLARE_KV_ID` | | 可选；设置后 CI 会自动把 `wrangler.toml` 中第一个 32 位十六进制 KV ID 替换为该值 |
 
 #### 3. 触发部署
 
-推送代码到 `master` 或 `main` 分支。
-*   **注意**：默认需要 commit message 包含 `[deploy-prod]` 才会触发生产环境部署。
+推送到 `main` 或 `master` 分支即触发。流水线顺序为：
+
+1.  `npm ci`
+2.  `npm run build:css`（预编译样式）
+3.  `npm run typecheck` / `npm run lint` / `npm run test:unit`
+4.  `wrangler deploy`
+
+测试或类型检查不通过时不会部署。
 
 ### 方式 B：本地手动部署
 
-1.  安装依赖：
-    ```bash
-    npm install
-    ```
-2.  登录 Cloudflare：
-    ```bash
-    npx wrangler login
-    ```
-3.  执行部署命令：
-    ```bash
-    npm run deploy:production
-    ```
+```bash
+npm ci
+npm run build:css          # 改了样式源或模板类名后必须执行
+npx wrangler login
+npx wrangler deploy        # 或 npm run deploy:staging / npm run deploy:production
+```
 
-## 5. 初始配置
+部署前建议先本地验证：
 
-部署成功后，首次访问您的 Worker 域名。系统会自动生成一个随机的 `JWT_SECRET`。
+```bash
+npm run validate                    # typecheck + lint + 单测
+npx wrangler deploy --dry-run       # 检查打包体积与绑定
+```
 
-*   **管理员账号**：默认管理员账号通常在 `src/utils/config.ts` 或环境变量中定义。
-*   **安全建议**：部署后请立即进入设置页面修改管理员密码。
+## 6. 初始配置
 
-## 6. 常见问题
+部署成功后首次访问 Worker 域名：
 
-*   **部署失败 (Lint Error)**：项目开启了严格的类型检查。如果 CI 报错，请先执行 `npm run validate` 检查本地代码是否通过。
-*   **KV 绑定错误**：确保 `wrangler.toml` 中的 `binding` 名称与代码中使用的名称一致 (默认为 `SUBSCRIPTIONS_KV`)。
+*   **默认账号**：`admin`
+*   **默认密码**：`password`
+*   系统会自动生成随机 `JWT_SECRET` 并写入 KV。
+
+**安全建议**：登录后立即到“系统配置”修改管理员密码。密码将以 WebCrypto PBKDF2（10 万次迭代）存储；旧版 bcrypt 哈希会在登录成功时自动迁移。
+
+## 7. 验证部署是否生效
+
+1.  **调度器已排程**：登录后访问 `/debug`，确认 `REMINDER_SCHEDULER` 显示为已绑定，并检查提醒时段。
+2.  **样式已内联**：页面不再请求任何外部 CDN；`/assets/app.css` 应返回 `Cache-Control: public, max-age=31536000, immutable`。
+3.  **准点提醒**：在“系统配置”把提醒时段改到几分钟后，等待一次触发；Worker 日志应出现 `[alarm]` 前缀。
+
+## 8. 常见问题
+
+*   **部署失败（类型检查 / 单测）**：先本地执行 `npm run validate` 定位。
+*   **KV 绑定错误**：确认 `wrangler.toml` 中 `binding` 名为 `SUBSCRIPTIONS_KV`。
+*   **提醒不发送**：
+    *   确认“每日提醒时段”已配置（未配置时默认 `08:00`）。
+    *   确认系统时区设置正确——时段按该时区解释。
+    *   若 `REMINDER_SCHEDULER` 未绑定，提醒会退化为每小时 cron 兜底，最多延后一小时。
+*   **提醒重复发送**：正常情况下由 `reminder:sent:<日期>:<时刻>` 拦截。若同一时刻收到两条，检查是否有多个 Worker 部署指向同一个 KV（幂等标记在 KV 里，多个部署会各自尝试）。
+*   **Durable Object 迁移报错**：`migrations` 的 `tag` 必须单调递增且不可回退。已发布 `v1` 后不要修改其内容，需要变更时新增 `tag = "v2"`。
+*   **样式没有生效**：忘记执行 `npm run build:css`。该步骤把 `src/styles/tailwind.css` 编译为 `src/styles/generated.ts` 并做内容哈希，改样式后必须重跑。

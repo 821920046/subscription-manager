@@ -5,6 +5,52 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 并且本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.5.0] - 2026-02-08
+
+本版本聚焦"空转受限"而非"算力受限"：把大量无效唤醒与重复传输消掉，不增加任何机器、不引入付费套餐，功能与正确性不降级。
+
+### P1 调度：从每分钟轮询到准点唤醒
+- **Durable Object 精确调度**：新增 `ReminderScheduler`（SQLite 后端，免费档可用），用 `setAlarm()` 在"下一个提醒时刻"唤醒。唤醒次数从每天 1440 次降到每天 1–3 次（≈480 倍）。
+- **门控键 `reminder:times`**：把所有可能触发的 `HH:mm` 收敛成几十字节的小 key。非提醒时刻只需 1 次 KV 读即可返回，取代原先"读配置 + 读索引 + 读全部订阅"的 N+2 次读。
+- **二次过滤**：门控命中后仍按每个订阅自己的 `dailyReminderTimes` 过滤，门控集合是"上界"，多存时刻只会多几次空唤醒，不会误发。
+- **幂等补发**：`reminder:sent:<本地日期>:<时刻>` 标记（带 TTL）保证同一时刻只发一次，alarm 与 cron 兜底共享同一把锁。alarm 迟到 10 分钟内仍按原定时刻补发。
+- **心跳自愈**：`crons` 改为每小时 `0 * * * *`，只负责检查 alarm 是否还在并重算；DO 未绑定时自动退化为 cron 门控路径（1 小时窗口），功能不降级。
+- **时区换算纯标准库**：新增 `utils/timezone.ts`，用 `Intl.DateTimeFormat` + 两次偏移迭代覆盖夏令时，不引入时区库。
+
+### P2 通知与存储
+- **8 渠道并行扇出**：`sendNotificationToAllChannels` 从串行改为 `Promise.allSettled` 并行，单渠道失败不影响其余渠道，总耗时由"各渠道之和"降为"最慢渠道"。
+- **索引自愈**：`getAllSubscriptions` 在读取时检测并修复孤儿索引（仅在异常时多 1 次写）；`getSubscription` 未命中直接返回，不再全量扫描。
+- **日期偏差修复**：`checkExpiringSubscriptions` 改用 `dayDiffInTimezone`，修掉跨时区 ±1 天偏差。
+
+### P3 前端：去 CDN 与缓存化
+- **Tailwind 构建期预编译**：新增 `src/styles/tailwind.css` 与 `scripts/build-css.mjs`，编译产物内联为 `src/styles/generated.ts`（含内容哈希）。
+- **长缓存静态资源**：`/assets/app.css` 返回 `Cache-Control: public, max-age=31536000, immutable` + 内容哈希 ETag。
+- **管理页 304**：管理页与配置页改用弱 `ETag` + `Cache-Control: no-cache`，重复打开只付 304 成本。
+- **移除全部外部依赖**：Font Awesome CDN 与 CDN 预连接全部删除，图标改为内联 SVG sprite（30 个图标）。
+- **管理页重做**：深色双列卡片（圆形渐变 Logo、类型徽标、`运营商 · 国家`、脱敏电话、右侧大号剩余天数）、统计条、搜索/排序/筛选、CSV 导入导出、原生 `input[type=date]`、服务端农历标签、`/api/calc-expiry` 推算。
+- **新增字段**：`Subscription` 增加 `country`、`phone`。
+
+### P4 可维护性
+- **通知格式化合并**：新增 `SubscriptionView` 与 `buildSubscriptionView()`，4 个格式化器只做渲染；3 个分发器合并为通用 `distribute()`。输出经快照逐字节对照，零回归。
+- **共享模板层**：新增 `src/templates/shared.ts`，集中图标、导航、弹窗、toast、时钟等重复片段。
+- **删除死代码**：`utils/errors.ts`（256 行）、`types/api.ts`（187 行）、`constants.ts` 中零引用的 `HTTP_STATUS` / `CONTENT_TYPE`、`date.ts` 中 5 个零引用函数，以及无测试门禁的重复部署工作流。
+
+### P5 安全
+- **密码哈希升级**：WebCrypto PBKDF2（10 万次迭代）替代 bcryptjs，登录成功时把旧哈希渐进迁移（日志 `[登录] 旧密码哈希已迁移为 PBKDF2`）。
+- **`/debug` 鉴权**：原先无鉴权暴露环境与绑定信息，现改为需登录，未登录返回 401。
+- **会话校验抽取**：新增 `utils/session.ts` 的 `getSessionUser()`，统一 Cookie + JWT + `tokenValidFrom` 校验。
+
+### 测试
+- 新增 `tests/utils/timezone.test.ts`（26）、`tests/utils/reminderTimes.test.ts`（19）、`tests/services/reminder.test.ts`（16）、`tests/services/scheduler.test.ts`（23）、`tests/services/notification-format.test.ts`（2）。
+- 单测总数从 90 增至 **176 通过 / 2 跳过**；`npm run lint` 从有 error 变为 **0 error**，并成为 CI 门禁。
+- 打包体积：`461.12 KiB / gzip 94.49 KiB` → `434.68 KiB / gzip 97.19 KiB`。
+
+### 迁移说明
+1. `wrangler.toml` 新增 `[[durable_objects.bindings]] REMINDER_SCHEDULER` 与 `[[migrations]] tag="v1" new_sqlite_classes=["ReminderScheduler"]`（三套环境各一份）。
+2. `crons` 从 `* * * * *` 改为 `0 * * * *`。
+3. 部署前需执行 `npm run build:css`（CI 已内置该步骤）。
+4. 首次部署后旧密码哈希会在首次登录时自动迁移，无需手工干预。
+
 ## [2.4.0] - 2026-07-06
 
 ### 修复：免费套餐 KV list 限额超出（回归）

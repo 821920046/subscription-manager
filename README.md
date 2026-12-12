@@ -16,11 +16,23 @@ Modular TypeScript Version
   - 订阅管理：增删改查，支持自定义周期（年/月/日）。
   - 配置中心：Web 界面配置所有通知渠道与系统参数。
   - 调试工具：内置调试页面检查 KV 绑定与环境状态。
-- **自动任务**：利用 Cloudflare Workers Cron Triggers 每日自动检查并推送提醒。
-- **安全鉴权**：基于 JWT 的登录认证系统。
+- **精确调度**：Durable Object alarm 在提醒时刻准点唤醒（每天 1–3 次），取代原来的每分钟轮询；另有每小时 cron 心跳做自愈兜底。
+- **自动任务**：到期检查与推送按配置时区在设定的 `HH:mm` 触发。
+- **安全鉴权**：基于 JWT 的登录认证系统，密码使用 WebCrypto PBKDF2 存储。
+- **无外部 CDN**：样式在构建期预编译并内联，图标走内联 SVG sprite，不依赖任何第三方静态资源。
 
 ## 🆕 最近更新
 
+- **性能与架构升级 (v2.5.0)**：
+  - **精确调度**：把每分钟一次的 cron 轮询（每天 1440 次唤醒）换成 Durable Object `setAlarm()` 在提醒时刻准点唤醒（每天 1–3 次），唤醒次数降低约 480 倍。
+  - **KV 读门控**：新增 `reminder:times` 门控键，把"所有可能触发的 `HH:mm`"收敛成几十字节的小 key，非提醒时刻只花 1 次 KV 读即可提前返回。
+  - **幂等补发**：`reminder:sent:<日期>:<时刻>` 标记保证同一时刻只发一次；alarm 迟到 10 分钟内仍按原时刻补发，不跨分钟漏发。
+  - **心跳自愈**：每小时 cron 检查 alarm 是否还在，丢失则重算；DO 未绑定时自动退化为 cron 门控路径，功能不降级。
+  - **前端零 CDN**：Tailwind 构建期预编译为内联样式 + 内容哈希长缓存（`/assets/app.css`），图标改为内联 SVG sprite，移除 Font Awesome 与 CDN 预连接。
+  - **重复打开更快**：管理页使用弱 `ETag` + `Cache-Control: no-cache`，重复打开只付 304 的成本。
+  - **通知并行化**：8 个渠道从串行改为 `Promise.allSettled` 并行扇出，单渠道失败不影响其余渠道。
+  - **密码哈希升级**：WebCrypto PBKDF2（10 万次迭代）替代 bcryptjs，旧哈希在登录成功时自动渐进迁移。
+  - **时区换算纯标准库**：用 `Intl.DateTimeFormat` + 两次偏移迭代覆盖夏令时，不引入时区库。
 - **智能通知分发系统 (2026-02-01)**：
   - **WeNotify 多用户分发**：全局配置支持多用户 ID，支持在添加/编辑订阅时指定 `weNotifyUserIds`，实现定向推送。
   - **企微机器人多路推送**：全局支持多个 Webhook URL，并根据订阅配置的 `wechatBotKeys` 与 Webhook URL 中的 `key` 参数进行智能匹配。
@@ -105,9 +117,16 @@ Spotify,音乐,2023-12-15,2024-12-15,1,year,99.00,7,个人独享,true,true,false
 ```text
 src/
 ├── config/          # 系统常量
-├── services/        # 核心业务逻辑 (订阅、通知推送)
-├── templates/       # HTML 界面模板 (Admin, Config, Login, Debug)
-├── utils/           # 工具函数 (Auth, Date, Lunar, Http, Logger)
+├── middleware/      # 限流、安全响应头
+├── routes/          # HTTP 路由 (admin 页面 / api)
+├── services/        # 核心业务逻辑
+│   ├── subscription.ts   # 订阅 CRUD、索引维护、提醒时段同步
+│   ├── notification.ts   # 8 渠道渲染与并行分发
+│   ├── reminder.ts       # 提醒执行器（alarm 与 cron 共用）
+│   └── scheduler.ts      # ReminderScheduler Durable Object
+├── styles/          # Tailwind 源样式 + 构建产物 generated.ts
+├── templates/       # HTML 界面模板 (Admin, Config, Login, Debug, shared)
+├── utils/           # 工具函数 (Auth, Date, Lunar, Http, Logger, Timezone, Session)
 ├── types.ts         # TypeScript 类型定义
 └── worker.ts        # Cloudflare Workers 入口 (路由分发、定时任务)
 ```
@@ -129,17 +148,29 @@ src/
 ```toml
 name = "subscription-manager"
 main = "src/worker.ts"
-compatibility_date = "2024-01-01"
+compatibility_date = "2024-09-23"
 compatibility_flags = ["nodejs_compat"]
 
 [[kv_namespaces]]
-# 替换为你的 KV ID
 binding = "SUBSCRIPTIONS_KV"
-id = "your-kv-id-here"
+id = "your-kv-id-here"   # 替换为你的 KV ID
+
+# 精确提醒调度器（免费档可用的 SQLite 后端）
+[[durable_objects.bindings]]
+name = "REMINDER_SCHEDULER"
+class_name = "ReminderScheduler"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ReminderScheduler"]
 
 [triggers]
-crons = ["* * * * *"] # 每分钟触发，结合代码内时段过滤实现灵活提醒
+# 每小时一次心跳：让 alarm 自愈 + 门控兜底。
+# 真正的提醒由 Durable Object 在精确时刻触发，无需每分钟轮询。
+crons = ["0 * * * *"]
 ```
+
+> **关于 Durable Object**：`REMINDER_SCHEDULER` 未绑定时系统会自动退化为 cron 门控路径（提醒可能延后至多一小时，但不会丢）。建议保留绑定以获得准点提醒。
 
 ### 3. 创建 KV Namespace
 
@@ -148,12 +179,15 @@ wrangler kv namespace create SUBSCRIPTIONS_KV
 # 将输出的 ID 填入 wrangler.toml
 ```
 
-### 4. 部署
+### 4. 构建样式并部署
 
 ```bash
-npm install
-wrangler deploy
+npm ci
+npm run build:css     # 由 src/styles/tailwind.css 生成 src/styles/generated.ts
+npx wrangler deploy
 ```
+
+> `npm run build:css` 是构建期步骤，产物已随仓库提供；仅在修改了 `src/styles/tailwind.css` 或模板中的类名后需要重跑。
 
 ## ⚙️ 使用说明
 
@@ -184,11 +218,13 @@ wrangler deploy
 
 - 全局每日提醒时段：在“系统配置”中设置，作为所有订阅的默认重复提醒时段
 - 订阅级当天重复提醒时段：在订阅编辑弹窗中设置，仅对该订阅生效，优先级高于全局设置
-- 触发频率：计划任务每分钟触发一次，代码按设定时区计算当前 `HH:mm` 并过滤匹配的时段后才推送
-- 时区与格式：所有时段按系统时区计算，格式为 `HH:mm`，多个用逗号分隔
-- 建议：如需降低触发成本，可在 `wrangler.toml` 调整为每 5 分钟或每小时，并将提醒时段与粒度匹配
+- **触发方式**：Durable Object 在“下一个提醒时刻”用 `setAlarm()` 精确唤醒，每天唤醒次数 = 配置的时段数（通常 1–3 次），不再每分钟轮询
+- **门控与二次过滤**：唤醒时先读 `reminder:times` 门控键，命中后才读订阅，再按每个订阅自己的时段二次过滤，避免误发
+- **补发窗口**：alarm 迟到 10 分钟内仍按原定时刻发送；`reminder:sent:<日期>:<时刻>` 标记保证同一时刻只发一次
+- **自愈**：每小时 cron 心跳检查 alarm 是否还在，丢失则重算；DO 未绑定时 cron 按 1 小时窗口兜底
+- 时区与格式：所有时段按系统时区计算（内部用 `Intl.DateTimeFormat` 换算，自动覆盖夏令时），格式为 `HH:mm`，多个用逗号分隔
 4. **调试**：
-   - 访问 `/debug` 路径可查看系统环境与 KV 连接状态。
+   - 访问 `/debug` 路径可查看系统环境、KV 绑定、调度器绑定与提醒时段（**需登录**，未登录返回 401）
 
 5. **本地重置登录（仅限预览环境）**：
    - 在本地预览（localhost/127.0.0.1）下可调用：`POST /api/dev/reset-login`
@@ -203,9 +239,16 @@ wrangler deploy
 ## 🛠️ 开发与构建
 
 ```bash
-# 本地开发预览
-npx wrangler dev
+npm ci                # 安装依赖
+npm run build:css     # 重新生成内联样式（改了 src/styles/tailwind.css 或模板类名后需要）
+npm run dev           # 本地开发预览（wrangler dev）
+npm run typecheck     # TypeScript 类型检查
+npm run lint          # ESLint
+npm run test:unit     # 单元测试
+npm run validate      # typecheck + lint + test 一次跑完
 ```
+
+> 单测覆盖调度门控、幂等补发、时区换算、通知格式等关键不变量；通知格式化输出有逐字节快照对照，改动渲染逻辑时应先确认快照一致。
 
 ## 📝 环境变量说明
 
