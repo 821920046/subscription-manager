@@ -111,7 +111,14 @@ export class ReminderScheduler implements DurableObject {
   }
 
   /**
-   * 自愈：alarm 丢失（早于 now - STALE_MS）或已到点未触发时重算 / 补跑。
+   * 自愈：alarm 缺失（未初始化 / 已丢失 / 已到点未触发）时补跑并重算。
+   *
+   * 三种情况：
+   * 1. 下次 alarm 在未来 → 无事可做
+   * 2. 已到点且仍在补发窗口内 → 补跑一次（幂等标记会拦住重复发送）
+   * 3. 未初始化或 alarm 完全丢失 → 用 cron 间隔作为窗口补跑一次，再重排。
+   *    这一步是必要的：首次部署后到第一个整点心跳之间没有 alarm，
+   *    若期间正好有提醒时刻，不补跑就会漏掉那一次。
    */
   private async heartbeat(): Promise<{ healed: boolean; ran: boolean; state: ScheduleState }> {
     const now = Date.now();
@@ -132,9 +139,14 @@ export class ReminderScheduler implements DurableObject {
       return { healed: true, ran: result.sent, state: next };
     }
 
-    // alarm 完全丢失
+    // 未初始化或 alarm 完全丢失：按 cron 间隔窗口补跑，避免漏掉刚部署时的提醒
+    const result = await runReminderCheck(this.env, {
+      slot: state.nextSlot || undefined,
+      logPrefix: '[心跳]',
+      windowMs: CONFIG.REMINDER.CRON_WINDOW_MS,
+    });
     const next = await this.reschedule(now);
-    return { healed: true, ran: false, state: next };
+    return { healed: true, ran: result.sent, state: next };
   }
 
   /** 先补跑已到点的时刻，再排下一次。 */

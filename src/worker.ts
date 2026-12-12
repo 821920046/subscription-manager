@@ -90,7 +90,7 @@ Canonical: https://${url.hostname}/.well-known/security.txt`;
     }
 
     // 兜底路径：DO 未绑定时把窗口放宽到 1 小时，保证每小时的心跳能补上任意时刻的提醒
-    const windowMs = stub ? CONFIG.REMINDER.CATCHUP_MS : 60 * 60 * 1000;
+    const windowMs = stub ? CONFIG.REMINDER.CATCHUP_MS : CONFIG.REMINDER.CRON_WINDOW_MS;
     ctx.waitUntil(runReminderCheck(env, { logPrefix: '[cron]', windowMs }));
   },
 };

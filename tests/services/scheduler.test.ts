@@ -242,7 +242,7 @@ describe('ReminderScheduler', () => {
       expect(state.getAlarm()).toBe(Date.parse('2026-01-03T00:00:00Z'));
     });
 
-    it('超出补发窗口的陈旧 alarm 应只重排、不补跑', async () => {
+    it('超出补发窗口的陈旧 alarm 应改用 cron 窗口补跑一次再重排', async () => {
       const { scheduler, state } = makeScheduler(createMockKV({ 'reminder:times': '["08:00"]' }));
       await call(scheduler, '/reschedule');
       mocks.runReminderCheck.mockClear();
@@ -250,23 +250,33 @@ describe('ReminderScheduler', () => {
       // 已经过去 1 小时，远超 CATCHUP_MS
       vi.setSystemTime(NEXT_0800 + HOUR);
       const res = await call(scheduler, '/heartbeat');
-      const body = (await res.json()) as { healed: boolean; ran: boolean };
+      const body = (await res.json()) as { healed: boolean };
 
       expect(body.healed).toBe(true);
-      expect(body.ran).toBe(false);
-      expect(mocks.runReminderCheck).not.toHaveBeenCalled();
+      // 用 cron 间隔窗口补跑：宁可发得晚，也不漏
+      expect(mocks.runReminderCheck).toHaveBeenCalledTimes(1);
+      expect(mocks.runReminderCheck.mock.calls[0][1]).toMatchObject({
+        slot: '08:00',
+        windowMs: CONFIG.REMINDER.CRON_WINDOW_MS,
+      });
       // 已错过 08:00，下一次应滚到次日
       expect(state.getAlarm()).toBe(Date.parse('2026-01-03T00:00:00Z'));
       expect(CONFIG.REMINDER.CATCHUP_MS).toBeLessThan(HOUR);
     });
 
-    it('状态为空（alarm 完全丢失）时应重排', async () => {
+    it('首次部署（未初始化）时应按 cron 窗口补跑，避免漏掉刚部署时的提醒', async () => {
       const { scheduler, state } = makeScheduler(createMockKV({ 'reminder:times': '["08:00"]' }));
 
+      // 从未 reschedule 过，DO 存储里没有 nextAt
       const res = await call(scheduler, '/heartbeat');
       const body = (await res.json()) as { healed: boolean };
 
       expect(body.healed).toBe(true);
+      expect(mocks.runReminderCheck).toHaveBeenCalledTimes(1);
+      expect(mocks.runReminderCheck.mock.calls[0][1]).toMatchObject({
+        windowMs: CONFIG.REMINDER.CRON_WINDOW_MS,
+      });
+      // 补跑后仍需把 alarm 排上
       expect(state.getAlarm()).toBe(NEXT_0800);
     });
   });
