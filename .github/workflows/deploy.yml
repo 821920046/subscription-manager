@@ -6,6 +6,16 @@ on:
   pull_request:
     branches: [main, master]
   workflow_dispatch:
+    inputs:
+      target_env:
+        description: '部署目标环境（default = wrangler.toml 顶层配置）'
+        required: false
+        default: 'default'
+        type: choice
+        options:
+          - default
+          - staging
+          - production
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -51,11 +61,13 @@ jobs:
   deploy:
     name: Deploy to Cloudflare Workers
     needs: test
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'))
     runs-on: ubuntu-latest
     concurrency:
-      group: deploy-workers
+      group: deploy-workers-${{ inputs.target_env || 'default' }}
       cancel-in-progress: true
+    env:
+      TARGET_ENV: ${{ inputs.target_env || 'default' }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -77,21 +89,63 @@ jobs:
           CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
-          if [ -z "$CF_TOKEN" ]; then echo 'Missing CLOUDFLARE_API_TOKEN secret'; exit 1; fi
-          if [ -z "$CF_ACCOUNT" ]; then echo 'Missing CLOUDFLARE_ACCOUNT_ID secret'; exit 1; fi
+          if [ -z "$CF_TOKEN" ]; then echo '::error::缺少 CLOUDFLARE_API_TOKEN secret'; exit 1; fi
+          if [ -z "$CF_ACCOUNT" ]; then echo '::error::缺少 CLOUDFLARE_ACCOUNT_ID secret'; exit 1; fi
 
-      - name: Optional inject KV ID from secret
+      # 按目标环境注入 KV ID：优先用对应的 secret，缺失时保留 wrangler.toml 里的值
+      - name: Inject KV ID for target environment
         env:
-          CF_KV_ID: ${{ secrets.CLOUDFLARE_KV_ID }}
+          KV_ID_DEFAULT: ${{ secrets.CLOUDFLARE_KV_ID }}
+          KV_ID_STAGING: ${{ secrets.CLOUDFLARE_KV_ID_STAGING }}
+          KV_ID_PRODUCTION: ${{ secrets.CLOUDFLARE_KV_ID_PRODUCTION }}
         run: |
-          if [ -n "$CF_KV_ID" ]; then
-            sed -i "0,/id = \"[a-f0-9]\{32\}\"/s//id = \"$CF_KV_ID\"/" wrangler.toml
-            echo 'Injected KV ID from secret into wrangler.toml'
+          case "$TARGET_ENV" in
+            staging)
+              if [ -n "$KV_ID_STAGING" ]; then
+                sed -i "s/REPLACE_WITH_STAGING_KV_ID/$KV_ID_STAGING/" wrangler.toml
+                echo "已用 CLOUDFLARE_KV_ID_STAGING 替换 staging KV ID"
+              fi
+              ;;
+            production)
+              if [ -n "$KV_ID_PRODUCTION" ]; then
+                sed -i "s/REPLACE_WITH_PRODUCTION_KV_ID/$KV_ID_PRODUCTION/" wrangler.toml
+                echo "已用 CLOUDFLARE_KV_ID_PRODUCTION 替换 production KV ID"
+              fi
+              ;;
+            *)
+              if [ -n "$KV_ID_DEFAULT" ]; then
+                sed -i "0,/id = \"[a-f0-9]\{32\}\"/s//id = \"$KV_ID_DEFAULT\"/" wrangler.toml
+                echo "已用 CLOUDFLARE_KV_ID 替换顶层 KV ID"
+              fi
+              ;;
+          esac
+
+      # 占位符残留时给出可执行的修复指令，而不是让 wrangler 抛难懂的绑定错误
+      - name: Check bindings are deployable
+        run: |
+          case "$TARGET_ENV" in
+            staging)    PLACEHOLDER='REPLACE_WITH_STAGING_KV_ID';    SECRET='CLOUDFLARE_KV_ID_STAGING';    CMD='npx wrangler kv namespace create SUBSCRIPTIONS_KV --env staging';;
+            production) PLACEHOLDER='REPLACE_WITH_PRODUCTION_KV_ID'; SECRET='CLOUDFLARE_KV_ID_PRODUCTION'; CMD='npx wrangler kv namespace create SUBSCRIPTIONS_KV --env production';;
+            *)          PLACEHOLDER='';                              SECRET='CLOUDFLARE_KV_ID';            CMD='npx wrangler kv namespace create SUBSCRIPTIONS_KV';;
+          esac
+
+          if [ -n "$PLACEHOLDER" ] && grep -q "$PLACEHOLDER" wrangler.toml; then
+            echo "::error::wrangler.toml 中 $TARGET_ENV 的 KV ID 仍是占位符 $PLACEHOLDER"
+            echo "修复方式（任选其一）："
+            echo "  1. 本地执行 $CMD ，把输出的 id 填入 wrangler.toml"
+            echo "  2. 在仓库 Secrets 中新增 $SECRET"
+            exit 1
           fi
+
+          if ! grep -qE 'id = "[a-f0-9]{32}"' wrangler.toml; then
+            echo "::error::wrangler.toml 中找不到合法的 32 位 KV ID"
+            exit 1
+          fi
+          echo "绑定检查通过（目标环境：$TARGET_ENV）"
 
       - name: Deploy
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: deploy
+          command: deploy ${{ env.TARGET_ENV != 'default' && format('--env {0}', env.TARGET_ENV) || '' }}

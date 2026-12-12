@@ -92,18 +92,38 @@ crons = ["0 * * * *"]   # 每小时心跳；准点提醒由 Durable Object alarm
 | :--- | :---: | :--- |
 | `CLOUDFLARE_API_TOKEN` | ✅ | 上一步创建的 Token |
 | `CLOUDFLARE_ACCOUNT_ID` | ✅ | 账户 ID（Dashboard Workers 页面右侧可见） |
-| `CLOUDFLARE_KV_ID` | | 可选；设置后 CI 会自动把 `wrangler.toml` 中第一个 32 位十六进制 KV ID 替换为该值 |
+| `CLOUDFLARE_KV_ID` | | 可选；替换 `wrangler.toml` **顶层**的 KV ID |
+| `CLOUDFLARE_KV_ID_STAGING` | | 可选；部署 staging 时需要（否则 `wrangler.toml` 里的占位符会让流水线报错） |
+| `CLOUDFLARE_KV_ID_PRODUCTION` | | 可选；部署 production 时需要 |
+
+> 只有一处部署（单管理员常见情况）时，只需前两个 secret：`wrangler.toml` 顶层的 KV ID 已经是真实值，直接复用即可。
 
 #### 3. 触发部署
+
+**方式一：推送触发（默认部署顶层环境）**
 
 推送到 `main` 或 `master` 分支即触发。流水线顺序为：
 
 1.  `npm ci`
 2.  `npm run build:css`（预编译样式）
 3.  `npm run typecheck` / `npm run lint` / `npm run test:unit`
-4.  `wrangler deploy`
+4.  `wrangler deploy`（顶层配置）
 
 测试或类型检查不通过时不会部署。
+
+**方式二：手动选择环境**
+
+在 Actions 页面选 **CI & Deploy** -> **Run workflow**，从 `target_env` 下拉选择 `default` / `staging` / `production`。
+
+部署前有一个「绑定检查」步骤：若目标环境的 KV ID 仍是 `REPLACE_WITH_*` 占位符，流水线会**直接失败并打印修复指令**，而不是让 `wrangler` 抛出难懂的绑定错误。修复方式二选一：
+
+```bash
+# 1) 本地创建并把输出的 id 填进 wrangler.toml
+npx wrangler kv namespace create SUBSCRIPTIONS_KV --env staging
+npx wrangler kv namespace create SUBSCRIPTIONS_KV --env production
+
+# 2) 或者把 id 配成 CLOUDFLARE_KV_ID_STAGING / CLOUDFLARE_KV_ID_PRODUCTION secret
+```
 
 ### 方式 B：本地手动部署
 
