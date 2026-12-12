@@ -6,11 +6,26 @@
 import { Env } from './types';
 import { loginPage } from './templates/login';
 import { handleDebugRequest } from './templates/debug';
-import { SubscriptionService } from './services/subscription';
-import { sendNotificationToAllChannels, formatNotificationContent } from './services/notification';
-import { getConfig } from './utils/config';
 import { handleApiRequest, handleAdminRequest } from './routes';
 import { addSecurityHeaders, textResponse, htmlResponse } from './middleware/security';
+import { APP_CSS, APP_CSS_HASH } from './styles/generated';
+import { getSchedulerStub } from './services/scheduler';
+import { runReminderCheck } from './services/reminder';
+import { CONFIG } from './config/constants';
+
+// Durable Object 必须从入口模块导出，wrangler 才能注册这个 class
+export { ReminderScheduler } from './services/scheduler';
+
+/** 预编译样式：内容哈希进 URL，可放心长缓存 */
+function serveAppCss(): Response {
+  return new Response(APP_CSS, {
+    headers: {
+      'Content-Type': 'text/css; charset=utf-8',
+      'Cache-Control': 'public, max-age=31536000, immutable',
+      ETag: `"${APP_CSS_HASH}"`,
+    },
+  });
+}
 
 export default {
   /**
@@ -18,6 +33,11 @@ export default {
    */
   async fetch(request: Request, env: Env, _ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
+
+    // 静态样式（构建期预编译产物）
+    if (url.pathname === '/assets/app.css') {
+      return serveAppCss();
+    }
 
     // security.txt
     if (url.pathname === '/.well-known/security.txt') {
@@ -30,7 +50,7 @@ Canonical: https://${url.hostname}/.well-known/security.txt`;
       return textResponse(content);
     }
 
-    // Debug page
+    // Debug page（需管理员登录）
     if (url.pathname === '/debug') {
       return addSecurityHeaders(await handleDebugRequest(request, env));
     }
@@ -46,58 +66,31 @@ Canonical: https://${url.hostname}/.well-known/security.txt`;
     }
 
     // Default: Login page
-    return htmlResponse(loginPage);
+    return htmlResponse(loginPage, 200, { 'Cache-Control': 'no-store' });
   },
 
   /**
-   * 定时任务处理
+   * 定时任务（每小时一次心跳）
+   *
+   * 提醒的准时性由 Durable Object 的 alarm 负责；这里只做两件事：
+   * 1) 让 DO 自愈：下次 alarm 丢了/已过期就重算；
+   * 2) 门控兜底：只在"确实有提醒时刻落在窗口内"时才读订阅、发通知。
+   *
+   * 因此 1440 次/天的空转唤醒降到 24 次/天，且其中绝大多数只读 1 个小 key 就返回。
    */
   async scheduled(_event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
-    const config = await getConfig(env);
-    const timezone = config.timezone || 'UTC';
-    const now = new Date();
+    const stub = getSchedulerStub(env);
 
-    // 获取当前时间 HH:mm
-    const dtf = new Intl.DateTimeFormat('zh-CN', {
-      timeZone: timezone,
-      hour12: false,
-      hour: '2-digit',
-      minute: '2-digit',
-    });
-    const parts = dtf.formatToParts(now);
-    const get = (type: string): string => parts.find((x) => x.type === type)?.value || '00';
-    const hhmm = `${get('hour')}:${get('minute')}`;
-
-    // 全局提醒时段
-    const globalTimes =
-      config.reminderTimes && config.reminderTimes.length > 0 ? config.reminderTimes : ['08:00'];
-
-    // 获取需要提醒的订阅
-    const subscriptionService = new SubscriptionService(env);
-    const { notifications } = await subscriptionService.checkExpiringSubscriptions();
-
-    // 根据时段过滤
-    const filtered = notifications.filter((n) => {
-      const t = n.subscription.dailyReminderTimes || [];
-      if (t.length > 0) return t.includes(hhmm);
-      return globalTimes.includes(hhmm);
-    });
-
-    if (filtered.length > 0) {
-      // 按到期时间排序
-      filtered.sort((a, b) => a.daysUntil - b.daysUntil);
-
-      const subscriptions = filtered.map((n) => ({
-        ...n.subscription,
-        daysRemaining: n.daysUntil,
-      }));
-
-      const commonContent = formatNotificationContent(subscriptions, config);
-      const title = '订阅到期提醒';
-
-      ctx.waitUntil(
-        sendNotificationToAllChannels(title, commonContent, config, env, '[定时任务]', subscriptions)
-      );
+    if (stub) {
+      try {
+        await stub.fetch('https://scheduler/heartbeat', { method: 'POST' });
+      } catch (error) {
+        console.error('[定时任务] 调度器心跳失败，走门控兜底:', error);
+      }
     }
+
+    // 兜底路径：DO 未绑定时把窗口放宽到 1 小时，保证每小时的心跳能补上任意时刻的提醒
+    const windowMs = stub ? CONFIG.REMINDER.CATCHUP_MS : 60 * 60 * 1000;
+    ctx.waitUntil(runReminderCheck(env, { logPrefix: '[cron]', windowMs }));
   },
 };

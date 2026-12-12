@@ -11,9 +11,23 @@ compatibility_flags = ["nodejs_compat"]
 binding = "SUBSCRIPTIONS_KV"
 id = "a2827759fb114eb682d59a426c4c85b5"
 
-# 自动任务（每分钟触发一次，代码内按配置时段过滤，实现灵活提醒）
+# ---------------------------------------------------------------------------
+# 精确提醒调度器（Durable Object，SQLite 后端，免费档可用）
+# 它只保存"下次提醒时刻"并在该时刻醒来，取代原来每分钟一次的轮询。
+# 未绑定时系统会自动退化为 cron 门控路径（提醒可能延后，但不会丢）。
+# ---------------------------------------------------------------------------
+[[durable_objects.bindings]]
+name = "REMINDER_SCHEDULER"
+class_name = "ReminderScheduler"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ReminderScheduler"]
+
+# 定时任务：每小时一次心跳，只负责让 alarm 自愈 + 门控兜底
+# （真正的提醒由 Durable Object alarm 在精确时刻触发）
 [triggers]
-crons = ["* * * * *"]
+crons = ["0 * * * *"]
 
 # 环境变量
 [vars]
@@ -33,8 +47,16 @@ ENVIRONMENT = "staging"
 binding = "SUBSCRIPTIONS_KV"
 id = "REPLACE_WITH_STAGING_KV_ID"
 
+[[env.staging.durable_objects.bindings]]
+name = "REMINDER_SCHEDULER"
+class_name = "ReminderScheduler"
+
+[[env.staging.migrations]]
+tag = "v1"
+new_sqlite_classes = ["ReminderScheduler"]
+
 [env.staging.triggers]
-crons = ["* * * * *"]
+crons = ["0 * * * *"]
 
 [env.production]
 name = "subscription-manager"
@@ -46,5 +68,13 @@ ENVIRONMENT = "production"
 binding = "SUBSCRIPTIONS_KV"
 id = "REPLACE_WITH_PRODUCTION_KV_ID"
 
+[[env.production.durable_objects.bindings]]
+name = "REMINDER_SCHEDULER"
+class_name = "ReminderScheduler"
+
+[[env.production.migrations]]
+tag = "v1"
+new_sqlite_classes = ["ReminderScheduler"]
+
 [env.production.triggers]
-crons = ["* * * * *"]
+crons = ["0 * * * *"]
