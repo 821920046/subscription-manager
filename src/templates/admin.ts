@@ -232,10 +232,6 @@ ${renderNav('admin')}
       </select>
     </div>
     <div class="toolbar-actions">
-      <button type="button" class="btn" id="exportCsvBtn" title="导出 CSV">${icon('download')}<span>导出</span></button>
-      <label class="btn" title="导入 CSV">${icon('upload')}<span>导入</span>
-        <input id="importCsvInput" type="file" accept=".csv,text/csv" hidden>
-      </label>
       <button type="button" class="btn" id="backupBtn" title="下载完整备份（订阅+配置）">${icon('save')}<span>备份</span></button>
       <label class="btn" title="从完整备份恢复">${icon('refresh')}<span>恢复</span>
         <input id="importBackupInput" type="file" accept=".json,application/json" hidden>
@@ -804,129 +800,6 @@ async function testNotify(id) {
   }
 }
 
-/* ---------- CSV ---------- */
-function toCSVRow(values) {
-  return values.map(function (value) {
-    var s = value === undefined || value === null ? '' : String(value);
-    return /[",'\\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
-  }).join(',');
-}
-
-function exportCSV() {
-  var header = ['name', 'customType', 'country', 'phone', 'startDate', 'expiryDate', 'cancelByDate', 'periodValue', 'periodUnit', 'price', 'currency', 'reminderDays', 'notes', 'isActive', 'autoRenew', 'useLunar'];
-  var rows = [toCSVRow(header)];
-  subscriptions.forEach(function (s) {
-    rows.push(toCSVRow([
-      s.name || '', s.customType || '', s.country || '', s.phone || '',
-      s.startDate ? String(s.startDate).slice(0, 10) : '',
-      s.expiryDate ? String(s.expiryDate).slice(0, 10) : '',
-      s.cancelByDate ? String(s.cancelByDate).slice(0, 10) : '',
-      s.periodValue === undefined ? '' : s.periodValue, s.periodUnit || '',
-      s.price === undefined ? '' : s.price,
-      s.currency || '',
-      s.reminderDays === undefined ? '' : s.reminderDays,
-      s.notes || '', s.isActive ? 'true' : 'false', s.autoRenew ? 'true' : 'false', s.useLunar ? 'true' : 'false'
-    ]));
-  });
-  var blob = new Blob([rows.join('\\r\\n')], { type: 'text/csv;charset=utf-8;' });
-  var url = URL.createObjectURL(blob);
-  var a = document.createElement('a');
-  a.href = url;
-  a.download = 'subscriptions.csv';
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
-  showToast('已导出 CSV', 'success');
-}
-
-function parseCSV(text) {
-  var rows = [];
-  var row = [];
-  var field = '';
-  var inQuotes = false;
-  for (var i = 0; i < text.length; i++) {
-    var ch = text[i];
-    if (inQuotes) {
-      if (ch === '"') {
-        if (text[i + 1] === '"') { field += '"'; i++; }
-        else inQuotes = false;
-      } else field += ch;
-    } else if (ch === '"') inQuotes = true;
-    else if (ch === ',') { row.push(field); field = ''; }
-    else if (ch === '\\n' || ch === '\\r') {
-      if (ch === '\\r' && text[i + 1] === '\\n') i++;
-      row.push(field); field = '';
-      rows.push(row); row = [];
-    } else field += ch;
-  }
-  if (field.length > 0 || row.length > 0) { row.push(field); rows.push(row); }
-  return rows.filter(function (r) { return r.some(function (c) { return String(c).trim().length > 0; }); });
-}
-
-async function importCSVFile(file) {
-  try {
-    var rows = parseCSV(await file.text());
-    if (rows.length < 2) { showToast('CSV 内容为空', 'error'); return; }
-    var header = rows[0].map(function (h) { return h.trim().toLowerCase(); });
-    var col = function (name) { return header.indexOf(name.toLowerCase()); };
-    if (col('name') < 0 || col('expiryDate') < 0) { showToast('缺少必填列 name 或 expiryDate', 'error'); return; }
-
-    // CSV 里的日期多为 YYYY-MM-DD，按配置时区补齐成 ISO，与表单口径一致
-    var toIso = function (value) {
-      if (!value) return undefined;
-      if (String(value).indexOf('T') > 0) return new Date(value).toISOString();
-      return dateInputToIso(String(value));
-    };
-
-    var ok = 0, fail = 0;
-    for (var r = 1; r < rows.length; r++) {
-      var cells = rows[r];
-      var get = function (name) {
-        var index = col(name);
-        if (index < 0 || index >= cells.length) return undefined;
-        var value = String(cells[index]).trim();
-        return value.length ? value : undefined;
-      };
-      var name = get('name');
-      var expiryDate = get('expiryDate');
-      if (!name || !expiryDate) { fail++; continue; }
-      var payload = {
-        name: name,
-        customType: get('customType'),
-        country: get('country'),
-        phone: get('phone'),
-        startDate: toIso(get('startDate')),
-        expiryDate: toIso(expiryDate),
-        cancelByDate: toIso(get('cancelByDate')) || null,
-        periodValue: get('periodValue') ? parseInt(get('periodValue'), 10) : undefined,
-        periodUnit: get('periodUnit') || 'month',
-        price: get('price') ? parseFloat(get('price')) : undefined,
-        currency: (get('currency') || '').toUpperCase() || undefined,
-        reminderDays: get('reminderDays') ? parseInt(get('reminderDays'), 10) : undefined,
-        notes: get('notes'),
-        isActive: get('isActive') ? get('isActive').toLowerCase() === 'true' : true,
-        autoRenew: get('autoRenew') ? get('autoRenew').toLowerCase() === 'true' : true,
-        useLunar: get('useLunar') ? get('useLunar').toLowerCase() === 'true' : false
-      };
-      try {
-        var res = await fetch('/api/subscriptions', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'include',
-          body: JSON.stringify(payload)
-        });
-        var result = await res.json();
-        if (result.success) ok++; else fail++;
-      } catch (e) { fail++; }
-    }
-    showToast('导入完成：成功 ' + ok + ' 条，失败 ' + fail + ' 条', fail === 0 ? 'success' : 'info');
-    loadSubscriptions();
-  } catch (e) {
-    showToast('导入失败', 'error');
-  }
-}
-
 async function downloadBackup() {
   try {
     var res = await fetch('/api/export', { credentials: 'include' });
@@ -996,12 +869,6 @@ function bindEvents() {
   document.getElementById('filterSelect').addEventListener('change', function (e) {
     filterKey = e.target.value;
     renderCards();
-  });
-  document.getElementById('exportCsvBtn').addEventListener('click', exportCSV);
-  document.getElementById('importCsvInput').addEventListener('change', function (e) {
-    var file = e.target.files && e.target.files[0];
-    if (file) importCSVFile(file);
-    e.target.value = '';
   });
   document.getElementById('backupBtn').addEventListener('click', downloadBackup);
   document.getElementById('importBackupInput').addEventListener('change', function (e) {

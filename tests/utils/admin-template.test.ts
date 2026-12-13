@@ -14,10 +14,21 @@ describe('renderAdminPage 的日期输入处理', () => {
     expect(html).not.toContain('/^(d{4})-(d{2})-(d{2})$/');
   });
 
-  it('提交与 CSV 导入都不再把日期硬编码为 UTC 零点', () => {
+  it('表单提交不再把日期硬编码为 UTC 零点', () => {
     expect(html).not.toContain("new Date(startDate + 'T00:00:00Z')");
     expect(html).not.toContain("new Date(expiryDate + 'T00:00:00Z')");
-    expect(html).not.toContain("new Date(String(value) + 'T00:00:00Z')");
+  });
+});
+
+describe('管理页的数据导入导出入口', () => {
+  const html = renderAdminPage('UTC');
+
+  it('只保留完整备份与恢复，不再有 CSV 导入导出', () => {
+    expect(html).toContain('id="backupBtn"');
+    expect(html).toContain('id="importBackupInput"');
+    expect(html).not.toContain('exportCsvBtn');
+    expect(html).not.toContain('importCsvInput');
+    expect(html).not.toContain('text/csv');
   });
 });
 
