@@ -151,6 +151,33 @@ ${renderNav('config')}
     </section>
 
     <section class="card">
+      <div class="card-head"><h2>货币与预算</h2><p>统计口径；汇率手动维护，不接入外部汇率服务</p></div>
+      <div class="card-body">
+        <div class="form-grid">
+          ${field(
+            '基础货币',
+            `<select class="select" id="baseCurrency">
+              ${['CNY', 'USD', 'EUR', 'GBP', 'JPY', 'HKD', 'TWD', 'KRW', 'SGD', 'AUD', 'CAD']
+                .map((c) => `<option value="${c}">${c}</option>`)
+                .join('')}
+            </select>`,
+            '仪表盘统计与预算按此货币归一'
+          )}
+          ${field(
+            '月度预算',
+            '<input class="input" type="number" id="monthlyBudget" min="0" step="0.01" placeholder="例如 500">',
+            '填 0 或留空表示不启用预算进度'
+          )}
+        </div>
+        <div class="full">
+          <label class="label" for="exchangeRates">汇率表（手动维护）</label>
+          <textarea class="textarea mono" id="exchangeRates" rows="3" placeholder="USD=7.25, JPY=0.048"></textarea>
+          <p class="hint">格式：币种=兑换为基础货币的数值，逗号分隔。例如基础货币为 CNY 时，USD=7.25 表示 1 美元兑 7.25 元。表单货币下拉的选项来自这里的币种。</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
       <div class="card-head"><h2>通知渠道</h2><p>可多选，勾选后展开对应配置；未勾选的渠道不会被调用</p></div>
       <div class="card-body">
         ${renderChannelPicker()}
@@ -446,6 +473,10 @@ async function loadConfig() {
     document.getElementById('barkIsArchive').checked = config.BARK_IS_ARCHIVE === 'true';
     document.getElementById('timezone').value = config.TIMEZONE || 'UTC';
     document.getElementById('reminderTimes').value = config.REMINDER_TIMES || '';
+    document.getElementById('baseCurrency').value = config.BASE_CURRENCY || 'CNY';
+    document.getElementById('monthlyBudget').value =
+      config.MONTHLY_BUDGET === undefined || config.MONTHLY_BUDGET === null ? '' : String(config.MONTHLY_BUDGET);
+    document.getElementById('exchangeRates').value = config.EXCHANGE_RATES || '';
 
     var enabled = Array.isArray(config.ENABLED_NOTIFIERS) && config.ENABLED_NOTIFIERS.length
       ? config.ENABLED_NOTIFIERS
@@ -495,8 +526,13 @@ function buildConfig() {
     BARK_IS_ARCHIVE: checked('barkIsArchive').toString(),
     ENABLED_NOTIFIERS: currentChannels(),
     TIMEZONE: document.getElementById('timezone').value,
-    REMINDER_TIMES: val('reminderTimes').replace(/，/g, ',').replace(/：/g, ':')
+    REMINDER_TIMES: val('reminderTimes').replace(/，/g, ',').replace(/：/g, ':'),
+    BASE_CURRENCY: document.getElementById('baseCurrency').value,
+    EXCHANGE_RATES: val('exchangeRates').replace(/，/g, ',').replace(/：/g, '=')
   };
+  var budgetRaw = val('monthlyBudget');
+  var budgetNum = budgetRaw ? parseFloat(budgetRaw) : NaN;
+  if (Number.isFinite(budgetNum) && budgetNum >= 0) config.MONTHLY_BUDGET = budgetNum;
   // 掩码值原样回传，服务端会识别为"未修改"并保留原凭据
   Object.keys(config).forEach(function (key) {
     if (config[key] === SECRET_MASK) delete config[key];

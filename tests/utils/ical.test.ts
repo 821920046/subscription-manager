@@ -1,0 +1,96 @@
+/**
+ * iCal 订阅源契约
+ *
+ * 日历 App 只认公历日期，农历订阅必须被展开成具体公历日；
+ * 同时确认文本转义与 VALARM 的提前天数正确。
+ */
+import { Subscription } from '../../src/types';
+import {
+  escapeIcsText,
+  toIcsDate,
+  expandExpiryDates,
+  buildCalendarEvents,
+  buildIcs,
+} from '../../src/utils/ical';
+
+const base: Subscription = {
+  id: 's1',
+  name: 'Netflix',
+  expiryDate: '2030-01-15T00:00:00.000Z',
+  periodValue: 1,
+  periodUnit: 'month',
+  isActive: true,
+  autoRenew: true,
+  reminderDays: 7,
+};
+
+describe('iCal 工具', () => {
+  it('转义 RFC 5545 特殊字符', () => {
+    expect(escapeIcsText('a,b;c\\d\ne')).toBe('a\\,b\\;c\\\\d\\ne');
+  });
+
+  it('日期转成 YYYYMMDD', () => {
+    expect(toIcsDate('2030-01-15')).toBe('20300115');
+  });
+
+  it('公历订阅按月推进展开未来 3 次', () => {
+    expect(expandExpiryDates(base, 3)).toEqual(['2030-01-15', '2030-02-15', '2030-03-15']);
+  });
+
+  it('公历订阅按天与按年推进', () => {
+    expect(expandExpiryDates({ ...base, periodUnit: 'day', periodValue: 10 }, 3)).toEqual([
+      '2030-01-15',
+      '2030-01-25',
+      '2030-02-04',
+    ]);
+    expect(expandExpiryDates({ ...base, periodUnit: 'year' }, 3)).toEqual([
+      '2030-01-15',
+      '2031-01-15',
+      '2032-01-15',
+    ]);
+  });
+
+  it('非法到期日返回空数组，不抛出异常', () => {
+    expect(expandExpiryDates({ ...base, expiryDate: 'not-a-date' }, 3)).toEqual([]);
+  });
+
+  it('停用的订阅不进日历事件', () => {
+    expect(buildCalendarEvents([{ ...base, isActive: false }], 3)).toEqual([]);
+  });
+
+  it('农历订阅被换算成公历具体日期', () => {
+    const events = buildCalendarEvents(
+      [{ ...base, useLunar: true, periodUnit: 'year', periodValue: 1 }],
+      3
+    );
+    expect(events).toHaveLength(3);
+    // 农历的变化幅度接近一年但不等于公历同日，关键是能产出合法公历日期
+    for (const event of events) {
+      expect(event.startDate).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    }
+    expect(events[0].startDate).toBe('2030-01-15');
+  });
+
+  it('生成标准 VCALENDAR，含 VALARM 与提前天数', () => {
+    const ics = buildIcs(
+      [{ uid: 's1@test', summary: 'Netflix 到期', description: '金额: ¥29', startDate: '2030-01-15', reminderDays: 7 }],
+      '订阅提醒'
+    );
+    expect(ics).toContain('BEGIN:VCALENDAR\r\n');
+    expect(ics).toContain('VERSION:2.0');
+    expect(ics).toContain('DTSTART;VALUE=DATE:20300115');
+    expect(ics).toContain('TRIGGER:-P7D');
+    expect(ics).toContain('SUMMARY:Netflix 到期');
+    expect(ics.trimEnd().endsWith('END:VCALENDAR')).toBe(true);
+  });
+
+  it('事件按到期日排序，0 天提醒仍产出当天 VALARM', () => {
+    const events = [
+      { uid: 'b', summary: 'B', description: '', startDate: '2031-01-01', reminderDays: 0 },
+      { uid: 'a', summary: 'A', description: '', startDate: '2030-01-01', reminderDays: 0 },
+    ];
+    const ics = buildIcs(events);
+    expect(ics.indexOf('UID:a')).toBeLessThan(ics.indexOf('UID:b'));
+    expect(ics).toContain('TRIGGER:-P0D');
+  });
+});

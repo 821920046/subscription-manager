@@ -116,6 +116,8 @@ export interface SubscriptionView {
   /** `类型 周期` 拼接结果（周期为空时保留尾部空格，与原实现逐字一致） */
   typeLine: string;
   expiryText: string;
+  /** 最晚取消日（配置时区），未设置时为空 */
+  cancelText: string;
   lunarText: string;
   calendarType: string;
   autoRenewText: string;
@@ -162,12 +164,24 @@ export function buildSubscriptionView(sub: Subscription, config: Config): Subscr
     statusColor = '#f44336';
   }
 
+  // 本次命中的是"最晚取消日"提醒：状态行强调取消而非到期，优先级高于到期状态
+  if (sub.cancelDue === true) {
+    statusEmoji = '⏳';
+    statusText = `${sub.daysRemaining === 0 ? '今天' : `${sub.daysRemaining} 天后`}是最晚取消日，逾期将无法取消`;
+    compactStatusText = `⏳ 最晚取消日还有${sub.daysRemaining}天`;
+    isWarning = true;
+    statusColor = '#ff9800';
+  }
+
   return {
     name: sub.name,
     typeText,
     periodText,
     typeLine: `${typeText} ${periodText}`,
     expiryText: formatTimeInTimezone(expiryDateObj, timezone, 'date'),
+    cancelText: sub.cancelByDate
+      ? formatTimeInTimezone(new Date(sub.cancelByDate), timezone, 'date')
+      : '',
     lunarText: lunarExpiry ? lunarExpiry.fullStr : '',
     calendarType: sub.useLunar ? '农历' : '公历',
     autoRenewText: sub.autoRenew ? '是' : '否',
@@ -219,10 +233,12 @@ export function formatNotificationContent(subscriptions: Subscription[], config:
     const v = buildSubscriptionView(sub, config);
     const lunarLine = v.lunarText ? `\n农历日期: ${v.lunarText}` : '';
 
+    const cancelLine = v.cancelText ? `\n最晚取消日: ${v.cancelText}` : '';
+
     const subscriptionContent = `${v.statusEmoji} **${v.name}**
 类型: ${v.typeLine}
 日历类型: ${v.calendarType}
-到期日期: ${v.expiryText}${lunarLine}
+到期日期: ${v.expiryText}${lunarLine}${cancelLine}
 自动续期: ${v.autoRenewText}
 到期状态: ${v.statusText}`;
 

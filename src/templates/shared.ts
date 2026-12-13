@@ -102,7 +102,7 @@ export function icon(name: IconName, cls = ''): string {
 /** 浏览器端可用的同名图标函数（内联脚本里用） */
 export const ICON_JS = `function ic(name, cls) { return '<svg class="ic' + (cls ? ' ' + cls : '') + '" aria-hidden="true"><use href="#i-' + name + '"></use></svg>'; }`;
 
-export type NavActive = 'admin' | 'config';
+export type NavActive = 'admin' | 'calendar' | 'config';
 
 /** 顶部导航（三个页面共用） */
 export function renderNav(active: NavActive): string {
@@ -116,6 +116,7 @@ export function renderNav(active: NavActive): string {
     <div class="nav-actions">
       <span class="nav-clock" id="systemTimeDisplay"></span>
       ${link('/admin', 'list', '订阅列表', active === 'admin')}
+      ${link('/admin/calendar', 'calendar', '日历', active === 'calendar')}
       ${link('/admin/config', 'cog', '系统配置', active === 'config')}
       <button type="button" class="nav-link" id="openFailureLogs" aria-label="失败日志" title="失败日志">${icon('warning')}<span>失败日志</span></button>
       <form action="/api/logout" method="POST" class="inline-form">

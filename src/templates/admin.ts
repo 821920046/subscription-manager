@@ -62,6 +62,12 @@ function renderSubscriptionModal(): string {
         </div>
 
         <div>
+          <label class="label" for="cancelByDate">最晚取消日</label>
+          <input class="input" type="date" id="cancelByDate">
+          <p class="hint">选填；临近此日会在到期提醒之外单独提醒一次</p>
+        </div>
+
+        <div>
           <label class="label" for="periodValue">周期数值</label>
           <input class="input" type="number" id="periodValue" min="1" max="100" value="1" required>
         </div>
@@ -75,8 +81,11 @@ function renderSubscriptionModal(): string {
         </div>
 
         <div>
-          <label class="label" for="price">金额（每周期，¥）</label>
-          <input class="input" type="number" id="price" min="0" step="0.01" placeholder="例如 29.90">
+          <label class="label" for="price">金额（每周期）</label>
+          <div class="price-row">
+            <input class="input" type="number" id="price" min="0" step="0.01" placeholder="例如 29.90">
+            <select class="select price-currency" id="currency" aria-label="币种"></select>
+          </div>
         </div>
         <div>
           <label class="label" for="reminderDays">提前提醒天数</label>
@@ -140,6 +149,21 @@ function renderSubscriptionModal(): string {
 }
 
 export function renderAdminPage(timezone: string): string {
+  return renderAdminPageWithCurrency(timezone, {
+    base: 'CNY',
+    rates: {},
+    budget: 0,
+  });
+}
+
+export interface CurrencyContext {
+  base: string;
+  rates: Record<string, number>;
+  budget: number;
+}
+
+/** 服务端注入汇率上下文：前端统计归一化与表单货币下拉共用同一份数据 */
+export function renderAdminPageWithCurrency(timezone: string, currency: CurrencyContext): string {
   return `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -180,7 +204,9 @@ ${renderNav('admin')}
     <div class="stat">
       <p class="stat-label">本月预估支出</p>
       <p class="stat-value" id="monthlyExpense">-</p>
+      <div class="bar"><div class="bar-fill" id="barBudget" style="background:#22c55e"></div></div>
       <p class="stat-hint" id="yearlyHint"></p>
+      <p class="stat-hint" id="rateHint"></p>
     </div>
   </section>
 
@@ -206,9 +232,13 @@ ${renderNav('admin')}
       </select>
     </div>
     <div class="toolbar-actions">
-      <button type="button" class="btn" id="exportCsvBtn">${icon('download')}<span>导出</span></button>
+      <button type="button" class="btn" id="exportCsvBtn" title="导出 CSV">${icon('download')}<span>导出</span></button>
       <label class="btn" title="导入 CSV">${icon('upload')}<span>导入</span>
         <input id="importCsvInput" type="file" accept=".csv,text/csv" hidden>
+      </label>
+      <button type="button" class="btn" id="backupBtn" title="下载完整备份（订阅+配置）">${icon('save')}<span>备份</span></button>
+      <label class="btn" title="从完整备份恢复">${icon('refresh')}<span>恢复</span>
+        <input id="importBackupInput" type="file" accept=".json,application/json" hidden>
       </label>
       <button type="button" class="btn btn-primary" id="addBtn">${icon('plus')}<span>添加订阅</span></button>
     </div>
@@ -231,6 +261,7 @@ ${MODAL_JS}
 ${FAILURE_LOGS_JS}
 
 var TIMEZONE = ${JSON.stringify(timezone || 'UTC')};
+var CURRENCY = ${JSON.stringify(currency)};
 var subscriptions = [];
 var searchQuery = '';
 var sortKey = 'expiryDate';
@@ -300,7 +331,7 @@ function renderCard(sub) {
   var countryText = sub.country || '—';
   var phone = maskPhone(sub.phone);
   var meta1 = '<div class="sub-meta">' + ic('globe') + '<span>' + esc(typeText) + ' · ' + esc(countryText) + '</span></div>';
-  var meta2 = '<div class="sub-meta">' + ic('clock') + '<span>' + esc(period) + ' · 到期 ' + esc(formatDate(sub.expiryDate)) + '</span></div>';
+  var meta2 = '<div class="sub-meta">' + ic('clock') + '<span>' + esc(period) + ' · 到期 ' + esc(formatDate(sub.expiryDate)) + (sub.cancelByDate ? ' · 取消截止 ' + esc(formatDate(sub.cancelByDate)) : '') + '</span></div>';
   var meta3 = phone ? '<div class="sub-meta mono">' + ic('phone') + '<span>' + esc(phone) + '</span></div>' : '';
   var typeBadge = sub.customType ? '<span class="badge badge-blue">' + esc(sub.customType) + '</span>' : '';
 
@@ -392,22 +423,47 @@ function updateStats() {
     return s.isActive !== false && typeof s.daysRemaining === 'number' && s.daysRemaining >= 0 && s.daysRemaining <= 7;
   }).length;
   var monthly = 0;
+  var unknownRates = 0;
   subscriptions.forEach(function (s) {
     if (s.isActive === false) return;
     if (s.price === undefined || isNaN(Number(s.price))) return;
     var price = Number(s.price);
     var value = s.periodValue || 1;
     var unit = s.periodUnit || 'month';
-    if (unit === 'month') monthly += price / Math.max(1, value);
-    else if (unit === 'year') monthly += price / Math.max(1, value * 12);
-    else if (unit === 'day') monthly += price * (30 / Math.max(1, value));
+    var perMonth;
+    if (unit === 'month') perMonth = price / Math.max(1, value);
+    else if (unit === 'year') perMonth = price / Math.max(1, value * 12);
+    else perMonth = price * (30 / Math.max(1, value));
+    // 按手动汇率归一化到基础货币；缺汇率的币种跳过并计数提示
+    var cur = (s.currency || CURRENCY.base || 'CNY').toUpperCase();
+    var normalized;
+    if (cur === (CURRENCY.base || 'CNY').toUpperCase()) normalized = perMonth;
+    else if (CURRENCY.rates && CURRENCY.rates[cur]) normalized = perMonth * CURRENCY.rates[cur];
+    else { unknownRates++; return; }
+    monthly += normalized;
   });
 
+  var symbol = (CURRENCY.base || 'CNY') === 'CNY' ? '¥' : (CURRENCY.base || '') + ' ';
   document.getElementById('totalCount').textContent = String(total);
   document.getElementById('activeCount').textContent = String(active);
   document.getElementById('expiringCount').textContent = String(expiring);
-  document.getElementById('monthlyExpense').textContent = '¥' + monthly.toFixed(2);
-  document.getElementById('yearlyHint').textContent = '约 ¥' + (monthly * 12).toFixed(0) + ' / 年';
+  document.getElementById('monthlyExpense').textContent = symbol + monthly.toFixed(2);
+  var budget = Number(CURRENCY.budget) || 0;
+  if (budget > 0) {
+    var pct = Math.round((monthly / budget) * 100);
+    document.getElementById('yearlyHint').textContent = '预算 ' + symbol + budget.toFixed(0) + ' · 已用 ' + pct + '%';
+    var bar = document.getElementById('barBudget');
+    if (bar) {
+      bar.style.width = Math.min(100, pct) + '%';
+      bar.style.background = pct > 100 ? '#ef4444' : pct > 80 ? '#f59e0b' : '#22c55e';
+    }
+  } else {
+    document.getElementById('yearlyHint').textContent = '约 ' + symbol + (monthly * 12).toFixed(0) + ' / 年';
+  }
+  if (unknownRates > 0) {
+    var hint = document.getElementById('rateHint');
+    if (hint) hint.textContent = unknownRates + ' 条订阅的币种缺少汇率，未计入统计';
+  }
 
   document.getElementById('barTotal').style.width = Math.min(100, Math.round((total / 50) * 100)) + '%';
   document.getElementById('barActive').style.width = (total ? Math.round((active / total) * 100) : 0) + '%';
@@ -428,6 +484,26 @@ async function loadSubscriptions() {
 }
 
 /* ---------- 弹窗 ---------- */
+function fillCurrencySelect(selected) {
+  var select = document.getElementById('currency');
+  if (!select) return;
+  var codes = [(CURRENCY.base || 'CNY')].concat(Object.keys(CURRENCY.rates || {}));
+  var seen = {};
+  var options = '';
+  for (var i = 0; i < codes.length; i++) {
+    var code = String(codes[i]).toUpperCase();
+    if (seen[code]) continue;
+    seen[code] = true;
+    options += '<option value="' + code + '">' + code + '</option>';
+  }
+  select.innerHTML = options;
+  var want = String(selected || CURRENCY.base || 'CNY').toUpperCase();
+  if (!seen[want]) {
+    select.insertAdjacentHTML('beforeend', '<option value="' + want + '">' + want + '</option>');
+  }
+  select.value = want;
+}
+
 function openModal(id) {
   var form = document.getElementById('subscriptionForm');
   form.reset();
@@ -456,6 +532,8 @@ function openModal(id) {
   next.setMonth(next.getMonth() + 1);
   document.getElementById('startDate').value = toDateInput(today);
   document.getElementById('expiryDate').value = toDateInput(next);
+  document.getElementById('cancelByDate').value = '';
+  fillCurrencySelect((CURRENCY.base || 'CNY'));
 
   var sub = id ? subscriptions.find(function (s) { return s.id === id; }) : null;
   if (sub) {
@@ -467,6 +545,8 @@ function openModal(id) {
     document.getElementById('phone').value = sub.phone || '';
     document.getElementById('startDate').value = sub.startDate ? String(sub.startDate).slice(0, 10) : '';
     document.getElementById('expiryDate').value = sub.expiryDate ? String(sub.expiryDate).slice(0, 10) : '';
+    document.getElementById('cancelByDate').value = sub.cancelByDate ? String(sub.cancelByDate).slice(0, 10) : '';
+    fillCurrencySelect(sub.currency);
     document.getElementById('periodValue').value = sub.periodValue || 1;
     document.getElementById('periodUnit').value = sub.periodUnit || 'month';
     document.getElementById('price').value = sub.price === undefined ? '' : String(sub.price);
@@ -630,6 +710,7 @@ async function submitForm(event) {
   var times = normalizeTimeStr(document.getElementById('dailyReminderTimes').value.trim());
   var startDate = document.getElementById('startDate').value;
   var expiryDate = document.getElementById('expiryDate').value;
+  var cancelByDate = document.getElementById('cancelByDate').value;
   var priceValue = document.getElementById('price').value;
 
   var payload = {
@@ -642,6 +723,7 @@ async function submitForm(event) {
     autoRenew: document.getElementById('autoRenew').checked,
     startDate: startDate ? dateInputToIso(startDate) : null,
     expiryDate: expiryDate ? dateInputToIso(expiryDate) : '',
+    cancelByDate: cancelByDate ? dateInputToIso(cancelByDate) : null,
     periodValue: parseInt(document.getElementById('periodValue').value, 10),
     periodUnit: document.getElementById('periodUnit').value,
     reminderDays: parseInt(document.getElementById('reminderDays').value, 10),
@@ -650,6 +732,7 @@ async function submitForm(event) {
     wechatBotKeys: document.getElementById('wechatBotKeys').value.trim(),
     emailAddresses: document.getElementById('emailAddresses').value.trim(),
     useLunar: document.getElementById('useLunar').checked,
+    currency: document.getElementById('currency').value || undefined,
     price: priceValue ? parseFloat(priceValue) : undefined
   };
 
@@ -728,15 +811,17 @@ function toCSVRow(values) {
 }
 
 function exportCSV() {
-  var header = ['name', 'customType', 'country', 'phone', 'startDate', 'expiryDate', 'periodValue', 'periodUnit', 'price', 'reminderDays', 'notes', 'isActive', 'autoRenew', 'useLunar'];
+  var header = ['name', 'customType', 'country', 'phone', 'startDate', 'expiryDate', 'cancelByDate', 'periodValue', 'periodUnit', 'price', 'currency', 'reminderDays', 'notes', 'isActive', 'autoRenew', 'useLunar'];
   var rows = [toCSVRow(header)];
   subscriptions.forEach(function (s) {
     rows.push(toCSVRow([
       s.name || '', s.customType || '', s.country || '', s.phone || '',
       s.startDate ? String(s.startDate).slice(0, 10) : '',
       s.expiryDate ? String(s.expiryDate).slice(0, 10) : '',
+      s.cancelByDate ? String(s.cancelByDate).slice(0, 10) : '',
       s.periodValue === undefined ? '' : s.periodValue, s.periodUnit || '',
       s.price === undefined ? '' : s.price,
+      s.currency || '',
       s.reminderDays === undefined ? '' : s.reminderDays,
       s.notes || '', s.isActive ? 'true' : 'false', s.autoRenew ? 'true' : 'false', s.useLunar ? 'true' : 'false'
     ]));
@@ -811,9 +896,11 @@ async function importCSVFile(file) {
         phone: get('phone'),
         startDate: toIso(get('startDate')),
         expiryDate: toIso(expiryDate),
+        cancelByDate: toIso(get('cancelByDate')) || null,
         periodValue: get('periodValue') ? parseInt(get('periodValue'), 10) : undefined,
         periodUnit: get('periodUnit') || 'month',
         price: get('price') ? parseFloat(get('price')) : undefined,
+        currency: (get('currency') || '').toUpperCase() || undefined,
         reminderDays: get('reminderDays') ? parseInt(get('reminderDays'), 10) : undefined,
         notes: get('notes'),
         isActive: get('isActive') ? get('isActive').toLowerCase() === 'true' : true,
@@ -835,6 +922,49 @@ async function importCSVFile(file) {
     loadSubscriptions();
   } catch (e) {
     showToast('导入失败', 'error');
+  }
+}
+
+async function downloadBackup() {
+  try {
+    var res = await fetch('/api/export', { credentials: 'include' });
+    if (!res.ok) throw new Error('download failed');
+    var blob = await res.blob();
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url;
+    var disposition = res.headers.get('Content-Disposition') || '';
+    var name = /filename="([^"]+)"/.exec(disposition);
+    a.download = name ? name[1] : 'subscriptions-backup.json';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+    showToast('完整备份已下载', 'success');
+  } catch (e) {
+    showToast('备份失败', 'error');
+  }
+}
+
+async function importBackupFile(file) {
+  if (!window.confirm('恢复会覆盖当前所有订阅和部分配置，确定继续？')) return;
+  try {
+    var text = await file.text();
+    var res = await fetch('/api/import', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: text
+    });
+    var result = await res.json();
+    if (result.success) {
+      showToast('已恢复 ' + result.count + ' 条订阅', 'success');
+      loadSubscriptions();
+    } else {
+      showToast(result.message || '恢复失败', 'error');
+    }
+  } catch (e) {
+    showToast('恢复失败', 'error');
   }
 }
 
@@ -869,6 +999,12 @@ function bindEvents() {
   document.getElementById('importCsvInput').addEventListener('change', function (e) {
     var file = e.target.files && e.target.files[0];
     if (file) importCSVFile(file);
+    e.target.value = '';
+  });
+  document.getElementById('backupBtn').addEventListener('click', downloadBackup);
+  document.getElementById('importBackupInput').addEventListener('change', function (e) {
+    var file = e.target.files && e.target.files[0];
+    if (file) importBackupFile(file);
     e.target.value = '';
   });
 

@@ -27,6 +27,7 @@ export const SubscriptionSchema = z.object({
   phone: z.string().max(30, '手机号不能超过 30 字符').optional().default(''),
   startDate: z.string().datetime().nullable().optional(),
   expiryDate: z.string().datetime({ message: '到期日期格式不正确' }),
+  cancelByDate: z.string().datetime({ message: '最晚取消日格式不正确' }).nullable().optional(),
   periodValue: z
     .number()
     .int()
@@ -36,6 +37,10 @@ export const SubscriptionSchema = z.object({
     .default(CONFIG.DEFAULTS.PERIOD_VALUE),
   periodUnit: z.enum(['year', 'month', 'day']).optional().default(CONFIG.DEFAULTS.PERIOD_UNIT),
   price: z.number().min(CONFIG.VALIDATION.MIN_PRICE).max(CONFIG.VALIDATION.MAX_PRICE).optional(),
+  currency: z
+    .string()
+    .regex(/^[A-Za-z]{3}$/, '币种应为三位货币代码，如 CNY / USD')
+    .optional(),
   reminderDays: z
     .number()
     .int()
@@ -121,6 +126,14 @@ export const ConfigSchema = z.object({
   ENABLED_NOTIFIERS: z.array(z.string()).optional().default(['notifyx']),
   TIMEZONE: z.string().optional().default(CONFIG.DEFAULTS.TIMEZONE),
   REMINDER_TIMES: z.string().optional().default(''),
+  BASE_CURRENCY: z
+    .string()
+    .regex(/^[A-Za-z]{3}$/, '基础货币应为三位代码，如 CNY')
+    .optional()
+    .default('CNY'),
+  /** 手动汇率文本，格式 "USD=7.25, JPY=0.05" */
+  EXCHANGE_RATES: z.string().max(2000).optional().default(''),
+  MONTHLY_BUDGET: z.number().min(0).max(100000000).optional(),
 });
 
 export type ConfigInput = z.infer<typeof ConfigSchema>;

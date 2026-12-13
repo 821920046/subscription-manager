@@ -162,6 +162,89 @@ describe('API routes', () => {
     }
   });
 
+  it('POST /api/import 恢复备份但绝不覆盖密钥类配置', async () => {
+    const kv = createMockKV();
+    await kv.put(
+      'config',
+      JSON.stringify({
+        ADMIN_USERNAME: 'admin',
+        JWT_SECRET: JWT,
+        TOKEN_VALID_FROM: 0,
+        THIRD_PARTY_TOKEN: 'original-third-party-token',
+        CALENDAR_TOKEN: 'original-calendar-token',
+      })
+    );
+    await kv.put('subscriptions:index', JSON.stringify(['old']));
+    await kv.put('subscription:old', JSON.stringify({ id: 'old', name: 'Old' }));
+
+    const backup = JSON.stringify({
+      version: 1,
+      exportedAt: '2026-01-01T00:00:00Z',
+      config: {
+        TIMEZONE: 'Asia/Shanghai',
+        JWT_SECRET: 'stolen-secret',
+        CALENDAR_TOKEN: 'stolen-calendar',
+        ADMIN_PASSWORD: 'hacked',
+      },
+      subscriptions: [
+        { id: 'new', name: 'New', expiryDate: '2030-01-01T00:00:00.000Z', isActive: true, autoRenew: true },
+      ],
+    });
+    const token = await generateJWT('admin', JWT);
+    const res = await handleApiRequest(
+      new Request('https://example.com/api/import', {
+        method: 'POST',
+        headers: {
+          Cookie: `token=${token}`,
+          Origin: 'https://example.com',
+          'Content-Type': 'application/json',
+        },
+        body: backup,
+      }),
+      { SUBSCRIPTIONS_KV: kv } as never
+    );
+
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { success: boolean; count: number };
+    expect(body).toEqual({ success: true, count: 1 });
+    const config = JSON.parse((await kv.get('config'))!) as Record<string, unknown>;
+    expect(config.TIMEZONE).toBe('Asia/Shanghai');
+    expect(config.JWT_SECRET).toBe(JWT);
+    expect(config.THIRD_PARTY_TOKEN).toBe('original-third-party-token');
+    expect(config.CALENDAR_TOKEN).toBe('original-calendar-token');
+    expect(config.ADMIN_PASSWORD).toBeUndefined();
+    expect(await kv.get('subscription:old')).toBeNull();
+    expect(await kv.get('subscription:new')).not.toBeNull();
+  });
+
+  it('POST /api/import 拒绝非法备份且不改动现有数据', async () => {
+    const kv = createMockKV();
+    await kv.put(
+      'config',
+      JSON.stringify({ ADMIN_USERNAME: 'admin', JWT_SECRET: JWT, TOKEN_VALID_FROM: 0 })
+    );
+    await kv.put('subscriptions:index', JSON.stringify(['keep']));
+    await kv.put('subscription:keep', JSON.stringify({ id: 'keep', name: 'Keep' }));
+
+    const token = await generateJWT('admin', JWT);
+    const res = await handleApiRequest(
+      new Request('https://example.com/api/import', {
+        method: 'POST',
+        headers: {
+          Cookie: `token=${token}`,
+          Origin: 'https://example.com',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ version: 1, subscriptions: [{ id: 'bad' }] }),
+      }),
+      { SUBSCRIPTIONS_KV: kv } as never
+    );
+
+    expect(res.status).toBe(400);
+    expect(await kv.get('subscription:keep')).not.toBeNull();
+    expect(await kv.get('subscription:bad')).toBeNull();
+  });
+
   it('未认证的 /api/logout 不得让全站 token 失效', async () => {
     const kv = createMockKV();
     await kv.put(

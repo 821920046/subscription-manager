@@ -2,6 +2,7 @@ import { Config, Env } from '../types';
 import { generateRandomSecret, verifyPassword, verifyPasswordPBKDF2 } from './auth';
 import { CONFIG } from '../config/constants';
 import { asStringArray, parseJsonObject } from './json';
+import { parseExchangeRates } from './currency';
 
 // 密码哈希标记前缀，用于识别已哈希的密码
 const HASH_PREFIX = 'HASHED:';
@@ -73,10 +74,10 @@ export async function getConfig(env: Env): Promise<Config> {
     const config = await getRawConfig(env);
     console.log('[配置] 从KV读取配置:', Object.keys(config).length > 0 ? '成功' : '空配置');
 
-    // 确保 JWT_SECRET 与 THIRD_PARTY_TOKEN 的一致性：缺失时生成并持久化。
-    // THIRD_PARTY_TOKEN 过去每次缓存过期都重新随机生成且不落盘，
+    // 确保三个长期密钥的一致性：缺失时生成并持久化，合并为一次 KV 写。
+    // 历史上 THIRD_PARTY_TOKEN 每次缓存过期都重新随机且不落盘，
     // 导致不同 isolate 持有不同 token，第三方通知会间歇性 403。
-    // 两个键合并为一次 KV 写，避免首次请求付两次写额度。
+    // CALENDAR_TOKEN 同理：日历 App 靠 URL 里的 token 拉取，变了就会全部失效。
     const patches: Record<string, unknown> = {};
 
     let jwtSecret: string | undefined =
@@ -95,6 +96,16 @@ export async function getConfig(env: Env): Promise<Config> {
       thirdPartyToken = generateRandomSecret();
       patches.THIRD_PARTY_TOKEN = thirdPartyToken;
       console.log('[配置] 生成新的第三方通知 Token');
+    }
+
+    let calendarToken: string | undefined =
+      typeof config.CALENDAR_TOKEN === 'string' && config.CALENDAR_TOKEN
+        ? config.CALENDAR_TOKEN
+        : undefined;
+    if (!calendarToken) {
+      calendarToken = generateRandomSecret();
+      patches.CALENDAR_TOKEN = calendarToken;
+      console.log('[配置] 生成新的日历订阅 Token');
     }
 
     if (Object.keys(patches).length > 0 && env.SUBSCRIPTIONS_KV) {
@@ -116,6 +127,7 @@ export async function getConfig(env: Env): Promise<Config> {
         'password',
       jwtSecret,
       thirdPartyToken,
+      calendarToken,
       tokenValidFrom: typeof config.TOKEN_VALID_FROM === 'number' ? config.TOKEN_VALID_FROM : 0,
       timezone: (typeof config.TIMEZONE === 'string' ? config.TIMEZONE : undefined) || 'UTC',
       reminderTimes: (typeof config.REMINDER_TIMES === 'string' ? config.REMINDER_TIMES : '')
@@ -123,6 +135,15 @@ export async function getConfig(env: Env): Promise<Config> {
         .map((s: string) => s.trim())
         .filter((s: string) => s.length > 0),
       showLunarGlobal: config.SHOW_LUNAR === true,
+      baseCurrency:
+        (typeof config.BASE_CURRENCY === 'string' ? config.BASE_CURRENCY : undefined) || 'CNY',
+      exchangeRates: parseExchangeRates(
+        typeof config.EXCHANGE_RATES === 'string' ? config.EXCHANGE_RATES : ''
+      ),
+      monthlyBudget:
+        typeof config.MONTHLY_BUDGET === 'number' && Number.isFinite(config.MONTHLY_BUDGET)
+          ? config.MONTHLY_BUDGET
+          : 0,
       enabledNotifiers: ((): string[] => {
         const channels = asStringArray(config.ENABLED_NOTIFIERS);
         return channels.length > 0 ? channels : ['notifyx'];
@@ -219,9 +240,13 @@ export async function getConfig(env: Env): Promise<Config> {
       adminPassword: 'password',
       jwtSecret: defaultJwtSecret,
       thirdPartyToken: generateRandomSecret(),
+      calendarToken: generateRandomSecret(),
       tokenValidFrom: 0,
       timezone: 'UTC',
       showLunarGlobal: true,
+      baseCurrency: 'CNY',
+      exchangeRates: {},
+      monthlyBudget: 0,
       enabledNotifiers: ['notifyx'],
       telegram: { botToken: '', chatId: '' },
       notifyx: { apiKey: '' },

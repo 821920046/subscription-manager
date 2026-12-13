@@ -257,9 +257,11 @@ export class SubscriptionService {
         phone: subscription.phone || '',
         startDate: subscription.startDate || null,
         expiryDate: subscription.expiryDate,
+        cancelByDate: subscription.cancelByDate || null,
         periodValue: subscription.periodValue || 1,
         periodUnit: subscription.periodUnit || 'month',
         price: subscription.price !== undefined ? Number(subscription.price) : undefined,
+        currency: subscription.currency || undefined,
         reminderDays: subscription.reminderDays !== undefined ? subscription.reminderDays : 7,
         dailyReminderTimes: Array.isArray(subscription.dailyReminderTimes)
           ? subscription.dailyReminderTimes
@@ -338,9 +340,14 @@ export class SubscriptionService {
         phone: subscription.phone !== undefined ? subscription.phone : current.phone,
         startDate: subscription.startDate || current.startDate,
         expiryDate: subscription.expiryDate,
+        cancelByDate:
+          subscription.cancelByDate !== undefined
+            ? subscription.cancelByDate
+            : current.cancelByDate,
         periodValue: subscription.periodValue || current.periodValue || 1,
         periodUnit: subscription.periodUnit || current.periodUnit || 'month',
         price: subscription.price !== undefined ? Number(subscription.price) : current.price,
+        currency: subscription.currency !== undefined ? subscription.currency : current.currency,
         reminderDays:
           subscription.reminderDays !== undefined
             ? subscription.reminderDays
@@ -403,7 +410,11 @@ export class SubscriptionService {
   }
 
   async checkExpiringSubscriptions(): Promise<{
-    notifications: { subscription: Subscription; daysUntil: number }[];
+    notifications: {
+      subscription: Subscription;
+      daysUntil: number;
+      reason?: 'expiry' | 'cancel';
+    }[];
   }> {
     const subscriptions = await this.getAllSubscriptions();
     const config = await getConfig(this.env);
@@ -419,7 +430,11 @@ export class SubscriptionService {
     // base 只换算一次：定时提醒对每条订阅都要算日期差，重复构造 Intl 会把 CPU 撑爆
     const dayDiff = createDayDiffer(currentTime, timezone);
 
-    const notifications: { subscription: Subscription; daysUntil: number }[] = [];
+    const notifications: {
+      subscription: Subscription;
+      daysUntil: number;
+      reason?: 'expiry' | 'cancel';
+    }[] = [];
 
     for (let i = 0; i < subscriptions.length; i++) {
       const sub = subscriptions[i];
@@ -429,6 +444,22 @@ export class SubscriptionService {
 
       // 按配置时区的自然日计算剩余天数，避免非 UTC 用户出现 ±1 天偏差
       const daysRemaining = dayDiff(expiryDate);
+
+      // 最晚取消日：在提醒窗口内时单独提醒一次，避免用户看到到期提醒时已过取消时限。
+      // 与到期提醒互不排斥（同一订阅可能两件事都临近），但各自只在窗口内出现。
+      if (sub.cancelByDate) {
+        const cancelDate = new Date(sub.cancelByDate);
+        if (!Number.isNaN(cancelDate.getTime())) {
+          const daysToCancel = dayDiff(cancelDate);
+          if (daysToCancel >= 0 && daysToCancel <= (sub.reminderDays ?? 7)) {
+            notifications.push({
+              subscription: { ...sub, cancelDue: true },
+              daysUntil: daysToCancel,
+              reason: 'cancel',
+            });
+          }
+        }
+      }
 
       // Check for auto-renewal if expired
       if (daysRemaining < 0 && sub.autoRenew) {

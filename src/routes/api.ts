@@ -44,6 +44,8 @@ import {
 } from '../utils/validation';
 import { jsonResponse, errorResponse, redirectResponse } from '../middleware/security';
 import { FailureLogEntry, parseFailureLogEntry, parseFailureLogIndex } from '../utils/failureLog';
+import { buildCalendarEvents, buildIcs } from '../utils/ical';
+import { parseBackup, RESTORABLE_CONFIG_KEYS } from '../utils/backup';
 
 /**
  * API 路由上下文
@@ -127,6 +129,11 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
     return handleThirdPartyNotify(ctx);
   }
 
+  // iCal 订阅源：日历 App 无法携带 Cookie，改用 URL token 鉴权
+  if (path === '/calendar.ics' && method === 'GET') {
+    return handleCalendarFeed(ctx);
+  }
+
   // 需要认证的路由
   const user = await getSessionUser(request, env);
   if (!user) {
@@ -161,6 +168,10 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
 
   if (path === '/export' && method === 'GET') {
     return handleExport(ctx);
+  }
+
+  if (path === '/import' && method === 'POST') {
+    return handleImport(ctx);
   }
 
   if (path === '/lunar' && method === 'GET') {
@@ -339,6 +350,7 @@ async function handleConfigApi(ctx: ApiContext, method: string): Promise<Respons
     delete safeConfig.JWT_SECRET;
     delete safeConfig.ADMIN_PASSWORD;
     delete safeConfig.THIRD_PARTY_TOKEN;
+    delete safeConfig.CALENDAR_TOKEN;
     // 敏感凭据不回传明文：非空则以掩码占位，前端原样回填；保存/测试时掩码会被视为“未修改”
     for (const key of SECRET_CONFIG_KEYS) {
       const value = safeConfig[key];
@@ -651,22 +663,125 @@ async function handleReindex(ctx: ApiContext): Promise<Response> {
 }
 
 /**
+ * iCal 订阅源：GET /api/calendar.ics?token=<CALENDAR_TOKEN>
+ *
+ * 日历 App 只能访问 URL，无法携带登录 Cookie，因此用独立 token 鉴权。
+ * token 与第三方通知 token 分离：泄露日历链接不会连带获得通知发送权限。
+ */
+async function handleCalendarFeed(ctx: ApiContext): Promise<Response> {
+  const limited = await isRateLimited(
+    ctx.env.SUBSCRIPTIONS_KV,
+    'calendar',
+    ctx.ip,
+    CONFIG.RATE_LIMIT.NOTIFY.maxRequests
+  );
+  if (limited) {
+    return errorResponse('请求过于频繁', 429);
+  }
+
+  const provided = ctx.url.searchParams.get('token') || '';
+  if (!provided || !timingSafeEqual(provided, ctx.config.calendarToken || '')) {
+    return errorResponse('Unauthorized', 403);
+  }
+
+  const service = new SubscriptionService(ctx.env);
+  const subscriptions = await service.getAllSubscriptions();
+  const events = buildCalendarEvents(subscriptions, 12);
+  const ics = buildIcs(events, '订阅到期提醒');
+
+  return new Response(ics, {
+    status: 200,
+    headers: {
+      'Content-Type': 'text/calendar; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'Content-Disposition': 'inline; filename="subscriptions.ics"',
+    },
+  });
+}
+
+/**
  * 导出/备份所有订阅（下载 JSON）
  */
 async function handleExport(ctx: ApiContext): Promise<Response> {
   const service = new SubscriptionService(ctx.env);
   const subscriptions = await service.getAllSubscriptions();
+  const raw = await getRawConfig(ctx.env);
+  // 只导出可恢复的展示/业务配置；密钥与会话凭据永不进备份文件
+  const config: Record<string, unknown> = {};
+  for (const key of RESTORABLE_CONFIG_KEYS) {
+    if (raw[key] !== undefined) config[key] = raw[key];
+  }
   const payload = {
     version: 1,
     exportedAt: new Date().toISOString(),
     count: subscriptions.length,
     subscriptions,
+    config,
   };
   const date = new Date().toISOString().slice(0, 10);
   return jsonResponse(payload, 200, {
     'Cache-Control': 'no-store',
     'Content-Disposition': `attachment; filename="subscriptions-backup-${date}.json"`,
   });
+}
+
+/**
+ * 从完整备份恢复：POST /api/import
+ *
+ * 校验失败时不写任何数据；校验通过后先写订阅与索引、再合并配置白名单，
+ * 最后清缓存并重排提醒。密钥类配置永不覆盖。
+ */
+async function handleImport(ctx: ApiContext): Promise<Response> {
+  let text: string;
+  try {
+    text = await ctx.request.text();
+  } catch {
+    return errorResponse('无法读取备份文件', 400);
+  }
+  const backup = parseBackup(text);
+  if (!backup) {
+    return errorResponse('备份文件格式不正确或包含非法订阅数据', 400);
+  }
+
+  const kv = ctx.env.SUBSCRIPTIONS_KV;
+  try {
+    // 先写条目，再写索引；旧索引里已不存在的键在写完后清理
+    const ids = backup.subscriptions.map((s) => s.id);
+    const oldIndexRaw = await kv.get('subscriptions:index');
+    let oldIds: string[] = [];
+    if (oldIndexRaw) {
+      const parsed = JSON.parse(oldIndexRaw) as unknown;
+      if (Array.isArray(parsed)) oldIds = parsed.filter((x): x is string => typeof x === 'string');
+    }
+
+    await Promise.all(
+      backup.subscriptions.map((s) => kv.put('subscription:' + s.id, JSON.stringify(s)))
+    );
+    const toDelete = oldIds.filter((id) => !ids.includes(id));
+    if (toDelete.length > 0) {
+      await Promise.all(toDelete.map((id) => kv.delete('subscription:' + id)));
+    }
+    await kv.put('subscriptions:index', JSON.stringify(ids));
+
+    if (backup.config && Object.keys(backup.config).length > 0) {
+      const raw = await getRawConfig(ctx.env);
+      // 再确认一次白名单，防止未来有人误改 parseBackup 的过滤
+      for (const key of RESTORABLE_CONFIG_KEYS) {
+        if (backup.config[key] !== undefined) raw[key] = backup.config[key];
+      }
+      await kv.put('config', JSON.stringify(raw));
+    }
+
+    clearConfigCache();
+    const service = new SubscriptionService(ctx.env);
+    await service.syncReminderSlots();
+    await requestReschedule(ctx.env);
+    return jsonResponse({ success: true, count: backup.subscriptions.length });
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : '未知错误';
+    console.error('[导入] 恢复失败:', error);
+    return errorResponse('恢复失败：' + message, 500);
+  }
 }
 
 /**

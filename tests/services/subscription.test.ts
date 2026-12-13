@@ -69,6 +69,74 @@ describe('Subscription Service', () => {
         });
     });
 
+    describe('checkExpiringSubscriptions 的最晚取消日提醒', () => {
+        it('取消日进入提醒窗口时单独提醒并标注 cancelDue', async () => {
+            const today = new Date();
+            const cancelBy = new Date(today.getTime() + 3 * 86400000);
+            const expiry = new Date(today.getTime() + 90 * 86400000);
+            const ymd = (d: Date) => d.toISOString();
+
+            await mockEnv.SUBSCRIPTIONS_KV.put(
+                'subscription:c1',
+                JSON.stringify({
+                    id: 'c1',
+                    name: '手动取消的订阅',
+                    expiryDate: ymd(expiry),
+                    cancelByDate: ymd(cancelBy),
+                    reminderDays: 7,
+                    isActive: true,
+                    autoRenew: true,
+                })
+            );
+            await mockEnv.SUBSCRIPTIONS_KV.put('subscriptions:index', JSON.stringify(['c1']));
+
+            const { notifications } = await service.checkExpiringSubscriptions();
+            const hit = notifications.find((n) => n.subscription.id === 'c1');
+            expect(hit).toBeDefined();
+            expect(hit!.reason).toBe('cancel');
+            expect(hit!.subscription.cancelDue).toBe(true);
+            expect(hit!.daysUntil).toBe(3);
+        });
+
+        it('取消日已过或未进窗口时不触发取消提醒', async () => {
+            const today = new Date();
+            const farPast = new Date(today.getTime() - 30 * 86400000);
+            const farFuture = new Date(today.getTime() + 200 * 86400000);
+            const expiry = new Date(today.getTime() + 90 * 86400000);
+
+            await mockEnv.SUBSCRIPTIONS_KV.put(
+                'subscription:c2',
+                JSON.stringify({
+                    id: 'c2',
+                    name: '取消日已过',
+                    expiryDate: expiry.toISOString(),
+                    cancelByDate: farPast.toISOString(),
+                    reminderDays: 7,
+                    isActive: true,
+                    autoRenew: false,
+                })
+            );
+            await mockEnv.SUBSCRIPTIONS_KV.put(
+                'subscription:c3',
+                JSON.stringify({
+                    id: 'c3',
+                    name: '取消日很远',
+                    expiryDate: expiry.toISOString(),
+                    cancelByDate: farFuture.toISOString(),
+                    reminderDays: 7,
+                    isActive: true,
+                    autoRenew: false,
+                })
+            );
+            await mockEnv.SUBSCRIPTIONS_KV.put('subscriptions:index', JSON.stringify(['c2', 'c3']));
+
+            const { notifications } = await service.checkExpiringSubscriptions();
+            for (const n of notifications) {
+                expect(n.reason).not.toBe('cancel');
+            }
+        });
+    });
+
     describe('getAllSubscriptions', () => {
         it('读取热路径不应重复调用 KV list（免费额度）', async () => {
             const store = new Map<string, string>();
