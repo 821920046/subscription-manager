@@ -37,7 +37,7 @@ interface KVNamespace {
 
 /**
  * 检查是否被速率限制
- * 
+ *
  * @param kv - KV 命名空间
  * @param identifier - 限制标识符（如 IP 地址）
  * @param action - 操作类型（如 'login', 'api'）
@@ -51,25 +51,25 @@ export async function checkRateLimit(
   config: RateLimitConfig
 ): Promise<RateLimitResult> {
   const { maxRequests, windowMs } = config;
-  
+
   // 计算当前时间窗口
   const bucket = Math.floor(Date.now() / windowMs);
   const key = `rate:${action}:${identifier}:${bucket}`;
-  
+
   // 计算重置时间
   const resetTime = (bucket + 1) * windowMs;
-  
+
   // 获取当前计数
   const val = await kv.get(key);
   const current = (val ? parseInt(val, 10) : 0) + 1;
-  
+
   // 更新计数，设置过期时间略长于窗口期
   const ttl = Math.ceil(windowMs / 1000) + 60;
   await kv.put(key, String(current), { expirationTtl: ttl });
-  
+
   const limited = current > maxRequests;
   const remaining = Math.max(0, maxRequests - current);
-  
+
   return {
     limited,
     current,
@@ -80,7 +80,7 @@ export async function checkRateLimit(
 
 /**
  * 简化的速率限制检查（兼容旧接口）
- * 
+ *
  * @param kv - KV 命名空间
  * @param action - 操作类型
  * @param identifier - 限制标识符
@@ -101,7 +101,7 @@ export async function isRateLimited(
 
 /**
  * 获取客户端 IP 地址
- * 
+ *
  * @param request - 请求对象
  * @returns IP 地址
  */

@@ -46,7 +46,13 @@ function renderChannelPicker(): string {
 }
 
 /** 每个渠道的配置块（标题 + 字段 + 测试按钮） */
-function renderSection(id: string, title: string, fields: string, testId: string, testLabel: string): string {
+function renderSection(
+  id: string,
+  title: string,
+  fields: string,
+  testId: string,
+  testLabel: string
+): string {
   return `<section class="config-section" id="${id}">
     <h3 class="section-title">${title}</h3>
     ${fields}
@@ -160,8 +166,14 @@ ${renderNav('config')}
           'telegramConfig',
           'Telegram',
           grid(
-            field('Bot Token', '<input class="input" type="text" id="tgBotToken" placeholder="从 @BotFather 获取">') +
-              field('Chat ID', '<input class="input" type="text" id="tgChatId" placeholder="可从 @userinfobot 获取">')
+            field(
+              'Bot Token',
+              '<input class="input" type="text" id="tgBotToken" placeholder="从 @BotFather 获取">'
+            ) +
+              field(
+                'Chat ID',
+                '<input class="input" type="text" id="tgChatId" placeholder="可从 @userinfobot 获取">'
+              )
           ),
           'testTelegramBtn',
           '测试 Telegram'
@@ -170,7 +182,10 @@ ${renderNav('config')}
         ${renderSection(
           'notifyxConfig',
           'NotifyX',
-          field('API Key', '<input class="input" type="text" id="notifyxApiKey" placeholder="NotifyX 平台 API Key">'),
+          field(
+            'API Key',
+            '<input class="input" type="text" id="notifyxApiKey" placeholder="NotifyX 平台 API Key">'
+          ),
           'testNotifyXBtn',
           '测试 NotifyX'
         )}
@@ -179,11 +194,26 @@ ${renderNav('config')}
           'wenotifyConfig',
           'WeNotify Edge',
           grid(
-            field('服务地址', '<input class="input" type="url" id="wenotifyUrl" placeholder="https://your-domain.workers.dev">') +
-              field('API Token', '<input class="input" type="text" id="wenotifyToken" placeholder="WeNotify Edge 的 API_TOKEN">') +
-              field('端点路径', '<input class="input" type="text" id="wenotifyPath" value="/wxsend" placeholder="/wxsend">') +
-              field('UserID（可选）', '<input class="input" type="text" id="wenotifyUserid" placeholder="OPENID1|OPENID2">') +
-              field('模板 ID（可选）', '<input class="input" type="text" id="wenotifyTemplateId" placeholder="微信模板消息 ID">')
+            field(
+              '服务地址',
+              '<input class="input" type="url" id="wenotifyUrl" placeholder="https://your-domain.workers.dev">'
+            ) +
+              field(
+                'API Token',
+                '<input class="input" type="text" id="wenotifyToken" placeholder="WeNotify Edge 的 API_TOKEN">'
+              ) +
+              field(
+                '端点路径',
+                '<input class="input" type="text" id="wenotifyPath" value="/wxsend" placeholder="/wxsend">'
+              ) +
+              field(
+                'UserID（可选）',
+                '<input class="input" type="text" id="wenotifyUserid" placeholder="OPENID1|OPENID2">'
+              ) +
+              field(
+                '模板 ID（可选）',
+                '<input class="input" type="text" id="wenotifyTemplateId" placeholder="微信模板消息 ID">'
+              )
           ),
           'testWeNotifyBtn',
           '测试 WeNotify Edge'
@@ -242,8 +272,12 @@ ${renderNav('config')}
                 </select>`,
                 '需在个人微信查看时选「文本消息」，超长内容会自动切分'
               ) +
-              field('@手机号（可选）', '<input class="input" type="text" id="wechatbotAtMobiles" placeholder="13800138000,13900139000">')
-          ) + `<div class="check-row" style="margin-top:12px"><label class="check"><input type="checkbox" id="wechatbotAtAll"><span>@所有人</span></label></div>`,
+              field(
+                '@手机号（可选）',
+                '<input class="input" type="text" id="wechatbotAtMobiles" placeholder="13800138000,13900139000">'
+              )
+          ) +
+            `<div class="check-row" style="margin-top:12px"><label class="check"><input type="checkbox" id="wechatbotAtAll"><span>@所有人</span></label></div>`,
           'testWechatBotBtn',
           '测试企业微信机器人'
         )}
@@ -252,10 +286,22 @@ ${renderNav('config')}
           'wechatOfficialAccountConfig',
           '微信公众号',
           grid(
-            field('AppID', '<input class="input" type="text" id="wechatOaAppId" placeholder="wx...">') +
-              field('AppSecret', '<input class="input" type="text" id="wechatOaAppSecret" placeholder="32 位密钥">') +
-              field('模板 ID', '<input class="input" type="text" id="wechatOaTemplateId" placeholder="模板消息 ID">') +
-              field('用户 OpenID', '<input class="input" type="text" id="wechatOaUserIds" placeholder="OPENID1|OPENID2">')
+            field(
+              'AppID',
+              '<input class="input" type="text" id="wechatOaAppId" placeholder="wx...">'
+            ) +
+              field(
+                'AppSecret',
+                '<input class="input" type="text" id="wechatOaAppSecret" placeholder="32 位密钥">'
+              ) +
+              field(
+                '模板 ID',
+                '<input class="input" type="text" id="wechatOaTemplateId" placeholder="模板消息 ID">'
+              ) +
+              field(
+                '用户 OpenID',
+                '<input class="input" type="text" id="wechatOaUserIds" placeholder="OPENID1|OPENID2">'
+              )
           ),
           'testWeChatOABtn',
           '测试微信公众号'
@@ -265,10 +311,22 @@ ${renderNav('config')}
           'emailConfig',
           '邮件通知（Resend）',
           grid(
-            field('Resend API Key', '<input class="input" type="text" id="resendApiKey" placeholder="re_...">') +
-              field('发件人邮箱', '<input class="input" type="email" id="emailFrom" placeholder="onboarding@resend.dev">') +
-              field('发件人名称', '<input class="input" type="text" id="emailFromName" placeholder="订阅助手">') +
-              field('收件人邮箱', '<input class="input" type="email" id="emailTo" placeholder="your@email.com">')
+            field(
+              'Resend API Key',
+              '<input class="input" type="text" id="resendApiKey" placeholder="re_...">'
+            ) +
+              field(
+                '发件人邮箱',
+                '<input class="input" type="email" id="emailFrom" placeholder="onboarding@resend.dev">'
+              ) +
+              field(
+                '发件人名称',
+                '<input class="input" type="text" id="emailFromName" placeholder="订阅助手">'
+              ) +
+              field(
+                '收件人邮箱',
+                '<input class="input" type="email" id="emailTo" placeholder="your@email.com">'
+              )
           ),
           'testEmailBtn',
           '测试邮件'
@@ -278,9 +336,16 @@ ${renderNav('config')}
           'barkConfig',
           'Bark',
           grid(
-            field('服务器地址', '<input class="input" type="url" id="barkServer" placeholder="https://api.day.app">') +
-              field('设备 Key', '<input class="input" type="text" id="barkDeviceKey" placeholder="Bark App 中的 Device Key">')
-          ) + `<div class="check-row" style="margin-top:12px"><label class="check"><input type="checkbox" id="barkIsArchive"><span>自动保存通知</span></label></div>`,
+            field(
+              '服务器地址',
+              '<input class="input" type="url" id="barkServer" placeholder="https://api.day.app">'
+            ) +
+              field(
+                '设备 Key',
+                '<input class="input" type="text" id="barkDeviceKey" placeholder="Bark App 中的 Device Key">'
+              )
+          ) +
+            `<div class="check-row" style="margin-top:12px"><label class="check"><input type="checkbox" id="barkIsArchive"><span>自动保存通知</span></label></div>`,
           'testBarkBtn',
           '测试 Bark'
         )}

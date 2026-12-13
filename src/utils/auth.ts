@@ -238,10 +238,7 @@ export async function generateJWT(
  *
  * @returns JWT Payload 或 null（验证失败）
  */
-export async function verifyJWT(
-  token: string | null,
-  secret: string
-): Promise<JWTPayload | null> {
+export async function verifyJWT(token: string | null, secret: string): Promise<JWTPayload | null> {
   try {
     if (!token || !secret) {
       return null;

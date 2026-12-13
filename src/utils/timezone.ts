@@ -119,7 +119,14 @@ export function nextInstantForSlot(slot: string, timeZone: string, afterMs: numb
 
   const base = getZonedParts(afterMs, timeZone);
   for (let dayOffset = 0; dayOffset <= 2; dayOffset++) {
-    const at = zonedToUtc(base.year, base.month, base.day + dayOffset, parsed.hour, parsed.minute, timeZone);
+    const at = zonedToUtc(
+      base.year,
+      base.month,
+      base.day + dayOffset,
+      parsed.hour,
+      parsed.minute,
+      timeZone
+    );
     if (at > afterMs) return at;
   }
   return null;
@@ -156,7 +163,14 @@ export function slotsWithinWindow(
     if (!parsed) continue;
     const base = getZonedParts(nowMs, timeZone);
     for (let dayOffset = -1; dayOffset <= 0; dayOffset++) {
-      const at = zonedToUtc(base.year, base.month, base.day + dayOffset, parsed.hour, parsed.minute, timeZone);
+      const at = zonedToUtc(
+        base.year,
+        base.month,
+        base.day + dayOffset,
+        parsed.hour,
+        parsed.minute,
+        timeZone
+      );
       const delta = nowMs - at;
       if (delta >= 0 && delta <= windowMs) {
         hits.push({ slot, at });

@@ -115,7 +115,14 @@ export function getTimezoneOffset(timezone = 'UTC'): number {
     let hour = get('hour');
     // Intl 在部分环境中可能把午夜输出为 24
     if (hour === 24) hour = 0;
-    const target = Date.UTC(get('year'), get('month') - 1, get('day'), hour, get('minute'), get('second'));
+    const target = Date.UTC(
+      get('year'),
+      get('month') - 1,
+      get('day'),
+      hour,
+      get('minute'),
+      get('second')
+    );
     const utc = now.getTime();
     return Math.round((target - utc) / (1000 * 60 * 60));
   } catch (error) {
@@ -155,4 +162,3 @@ export function formatTimezoneDisplay(timezone = 'UTC'): string {
     return timezone;
   }
 }
-

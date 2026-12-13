@@ -17,34 +17,34 @@ import { htmlResponse, redirectResponse } from '../middleware/security';
  * 命中时返回 304 空体，从而把"重复打开"的传输量压到只剩 API JSON。
  */
 export async function handleAdminRequest(request: Request, env: Env): Promise<Response> {
-    try {
-        const user = await getSessionUser(request, env);
-        if (!user) {
-            return redirectResponse('/');
-        }
-
-        const url = new URL(request.url);
-        const isConfig = url.pathname === '/admin/config';
-        // 时区在服务端注入页面：客户端不再自己猜时区，日期与"剩余天数"口径一致
-        const config = await getConfig(env);
-        const timezone = config.timezone || 'UTC';
-        const html = isConfig ? renderConfigPage(timezone) : renderAdminPage(timezone);
-
-        // 弱校验 ETag：模板由常量与少量配置拼接，长度 + 路径足以区分版本
-        const etag = `W/"${html.length}-${isConfig ? 'cfg' : 'list'}"`;
-        if (request.headers.get('If-None-Match') === etag) {
-            return new Response(null, {
-                status: 304,
-                headers: { ETag: etag, 'Cache-Control': 'no-cache' },
-            });
-        }
-
-        return htmlResponse(html, 200, {
-            ETag: etag,
-            'Cache-Control': 'no-cache',
-        });
-    } catch (error) {
-        console.error('[Admin] Error:', error);
-        return new Response('Internal Server Error', { status: 500 });
+  try {
+    const user = await getSessionUser(request, env);
+    if (!user) {
+      return redirectResponse('/');
     }
+
+    const url = new URL(request.url);
+    const isConfig = url.pathname === '/admin/config';
+    // 时区在服务端注入页面：客户端不再自己猜时区，日期与"剩余天数"口径一致
+    const config = await getConfig(env);
+    const timezone = config.timezone || 'UTC';
+    const html = isConfig ? renderConfigPage(timezone) : renderAdminPage(timezone);
+
+    // 弱校验 ETag：模板由常量与少量配置拼接，长度 + 路径足以区分版本
+    const etag = `W/"${html.length}-${isConfig ? 'cfg' : 'list'}"`;
+    if (request.headers.get('If-None-Match') === etag) {
+      return new Response(null, {
+        status: 304,
+        headers: { ETag: etag, 'Cache-Control': 'no-cache' },
+      });
+    }
+
+    return htmlResponse(html, 200, {
+      ETag: etag,
+      'Cache-Control': 'no-cache',
+    });
+  } catch (error) {
+    console.error('[Admin] Error:', error);
+    return new Response('Internal Server Error', { status: 500 });
+  }
 }
