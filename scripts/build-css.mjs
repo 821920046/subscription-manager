@@ -13,6 +13,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import prettier from 'prettier';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const input = resolve(root, 'src/styles/tailwind.css');
@@ -39,7 +40,16 @@ const contents =
   `export const APP_CSS_HASH = ${JSON.stringify(hash)};\n` +
   `export const APP_CSS = ${JSON.stringify(css)};\n`;
 
-writeFileSync(output, contents, 'utf8');
+// 用项目自己的 Prettier 配置落盘：CI 会先重建本文件再跑 format:check，
+// 生成器输出若不符合格式，门禁会在每次构建后稳定失败。
+writeFileSync(
+  output,
+  await prettier.format(contents, {
+    ...(await prettier.resolveConfig(output)),
+    filepath: output,
+  }),
+  'utf8'
+);
 rmSync(tmp, { force: true });
 
 const kb = (Buffer.byteLength(css, 'utf8') / 1024).toFixed(1);
