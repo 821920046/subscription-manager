@@ -485,11 +485,51 @@ function openModal(id) {
   updateLunarLabels();
 }
 
+function zonedParts(date) {
+  var parts = {};
+  new Intl.DateTimeFormat('en-CA', {
+    timeZone: TIMEZONE, hourCycle: 'h23',
+    year: 'numeric', month: '2-digit', day: '2-digit'
+  }).formatToParts(date).forEach(function (part) { parts[part.type] = part.value; });
+  return parts;
+}
+
 function toDateInput(date) {
-  var y = date.getFullYear();
-  var m = String(date.getMonth() + 1).padStart(2, '0');
-  var d = String(date.getDate()).padStart(2, '0');
-  return y + '-' + m + '-' + d;
+  // 默认日期按配置时区取，浏览器在别处时不会给出"昨天/明天"
+  var parts = zonedParts(date);
+  return parts.year + '-' + parts.month + '-' + parts.day;
+}
+
+/**
+ * date input 的 YYYY-MM-DD 必须按配置时区解释成绝对时刻。
+ * 直接拼 T00:00:00Z 是 UTC 零点：对 UTC-5 的用户，按配置时区看是前一天，
+ * 列表与提醒都会差一天。这里用两次偏移迭代求"配置时区当天零点"的 UTC 时刻，
+ * 与服务端 utils/timezone.ts 的 zonedToUtc 同一口径。
+ */
+function dateInputToIso(dateStr) {
+  if (!dateStr) return '';
+  var match = /^(\\d{4})-(\\d{2})-(\\d{2})$/.exec(String(dateStr));
+  if (!match) return new Date(dateStr).toISOString();
+  var guess = Date.UTC(+match[1], +match[2] - 1, +match[3]);
+  try {
+    var fmt = new Intl.DateTimeFormat('en-CA', {
+      timeZone: TIMEZONE, hourCycle: 'h23',
+      year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit'
+    });
+    function offsetAt(ms) {
+      var parts = {};
+      fmt.formatToParts(new Date(ms)).forEach(function (part) { parts[part.type] = part.value; });
+      return Date.UTC(+parts.year, +parts.month - 1, +parts.day,
+        +parts.hour % 24, +parts.minute, +parts.second) - Math.floor(ms / 1000) * 1000;
+    }
+    var utc = guess - offsetAt(guess);
+    utc = guess - offsetAt(utc);
+    return new Date(utc).toISOString();
+  } catch (e) {
+    // 时区配置非法时退回旧行为，不让整个表单不可用
+    return new Date(guess).toISOString();
+  }
 }
 
 /* ---------- 农历标签（服务端换算，前端不再内联农历表） ---------- */
@@ -599,8 +639,8 @@ async function submitForm(event) {
     notes: document.getElementById('notes').value,
     isActive: document.getElementById('isActive').checked,
     autoRenew: document.getElementById('autoRenew').checked,
-    startDate: startDate ? new Date(startDate + 'T00:00:00Z').toISOString() : null,
-    expiryDate: expiryDate ? new Date(expiryDate + 'T00:00:00Z').toISOString() : '',
+    startDate: startDate ? dateInputToIso(startDate) : null,
+    expiryDate: expiryDate ? dateInputToIso(expiryDate) : '',
     periodValue: parseInt(document.getElementById('periodValue').value, 10),
     periodUnit: document.getElementById('periodUnit').value,
     reminderDays: parseInt(document.getElementById('reminderDays').value, 10),
@@ -744,11 +784,11 @@ async function importCSVFile(file) {
     var col = function (name) { return header.indexOf(name.toLowerCase()); };
     if (col('name') < 0 || col('expiryDate') < 0) { showToast('缺少必填列 name 或 expiryDate', 'error'); return; }
 
-    // CSV 里的日期多为 YYYY-MM-DD，服务端要求完整 ISO，这里统一补齐
+    // CSV 里的日期多为 YYYY-MM-DD，按配置时区补齐成 ISO，与表单口径一致
     var toIso = function (value) {
       if (!value) return undefined;
       if (String(value).indexOf('T') > 0) return new Date(value).toISOString();
-      return new Date(String(value) + 'T00:00:00Z').toISOString();
+      return dateInputToIso(String(value));
     };
 
     var ok = 0, fail = 0;

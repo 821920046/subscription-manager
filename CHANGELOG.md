@@ -20,6 +20,7 @@
 - **alarm 异常不再终止调度**：`alarm()` 加 `try/finally`，发送失败仍会排下一次，避免一次异常让提醒永久停摆。
 - **发送失败释放幂等标记**：`claimSlot()` 先写标记再干活，中途 KV/网络异常会让这一班提醒永久漏发。失败时释放标记，心跳可在同一窗口安全重试。
 - **统一时区口径**：多处用 JS 运行时本地时区的 `getFullYear/getDate/new Date(y,m,d)/setHours`，改为配置时区的 `getZonedParts`、`Date.UTC` 与 `zonedToUtc`。修复非 UTC 用户农历日期差一天、自动续期基准偏差一周期的问题；通知里的农历显示同样按配置时区取日。
+- **前端日期按配置时区解释**：表单与 CSV 导入不再把 `YYYY-MM-DD` 硬编码成 UTC 零点，改为按配置时区求当天零点（负时区用户此前会整体差一天）。新增模板契约测试，防止模板字符串吞掉正则反斜杠导致静默回退。
 - **`configCache.kvId` 死字段删除**：原本注释声称用于区分 KV namespace，实际从未参与缓存判断。
 
 ### 工程
@@ -27,7 +28,7 @@
 - Actions 升级：`checkout@v7`、`setup-node@v7` + Node 22、`wrangler-action@v4`，消除 Node 20 弃用告警。
 
 ### 验证
-- 新增 9 个回归测试（调度器 2、提醒回滚 1、配置持久化 3、API 安全 3）；`npm run validate` 全绿，**203 通过 / 2 跳过**，lint 0 error，format:check 通过。
+- 新增 11 个回归测试（调度器 2、提醒回滚 1、配置持久化 3、API 安全 3、模板契约 2）；`npm run validate` 全绿，**205 通过 / 2 跳过**，lint 0 error，format:check 通过。
 
 ## [2.6.0] - 2026-12-12
 
