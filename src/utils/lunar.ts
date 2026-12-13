@@ -212,7 +212,8 @@ export function addLunarPeriod(
   periodValue: number,
   periodUnit: string
 ): { year: number; month: number; day: number; isLeap: boolean } {
-  let { year, month, day, isLeap } = lunar;
+  let { year, month, isLeap } = lunar;
+  const { day } = lunar;
   if (periodUnit === 'year') {
     year += periodValue;
     const leap = lunarCalendar.leapMonth(year);

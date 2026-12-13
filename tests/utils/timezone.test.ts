@@ -6,7 +6,6 @@
  * 否则算错了也测不出来。
  */
 
-import { describe, it, expect } from 'vitest';
 import {
   getZonedParts,
   getTimeZoneOffsetMs,

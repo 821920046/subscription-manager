@@ -4,7 +4,6 @@
  * `notification-format.snapshot.json` 是重构前由基线实现生成的输出，
  * 重构后必须逐字节一致：格式化逻辑被抽成共享视图模型，但文案一个字都不能变。
  */
-import { describe, it, expect, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {

@@ -2,7 +2,6 @@
  * Auth Service 测试
  */
 
-import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { generateJWT, verifyJWT, generateRandomSecret, verifyPassword, CryptoJS } from '../../src/utils/auth';
 
 /** 固定 bcrypt 向量（testpassword, cost=10），用于验证旧 HASHED: 密码仍可登录 */

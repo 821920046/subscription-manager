@@ -9,7 +9,6 @@
  * 通知发送与订阅查询全部 mock，只验证调度决策本身。
  */
 
-import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   checkExpiringSubscriptions: vi.fn(),

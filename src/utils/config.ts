@@ -1,6 +1,7 @@
 import { Config, Env } from '../types';
 import { generateRandomSecret, verifyPassword, verifyPasswordPBKDF2 } from './auth';
 import { CONFIG } from '../config/constants';
+import { asStringArray, parseJsonObject } from './json';
 
 // 密码哈希标记前缀，用于识别已哈希的密码
 const HASH_PREFIX = 'HASHED:';
@@ -57,7 +58,7 @@ export async function getRawConfig(env: Env): Promise<Record<string, unknown>> {
     return {};
   }
   const data = await env.SUBSCRIPTIONS_KV.get('config');
-  return data ? JSON.parse(data) : {};
+  return data ? (parseJsonObject(data) ?? {}) : {};
 }
 
 export async function getConfig(env: Env): Promise<Config> {
@@ -122,9 +123,10 @@ export async function getConfig(env: Env): Promise<Config> {
         .map((s: string) => s.trim())
         .filter((s: string) => s.length > 0),
       showLunarGlobal: config.SHOW_LUNAR === true,
-      enabledNotifiers: (Array.isArray(config.ENABLED_NOTIFIERS)
-        ? config.ENABLED_NOTIFIERS
-        : undefined) || ['notifyx'],
+      enabledNotifiers: ((): string[] => {
+        const channels = asStringArray(config.ENABLED_NOTIFIERS);
+        return channels.length > 0 ? channels : ['notifyx'];
+      })(),
 
       telegram: {
         botToken: (typeof config.TG_BOT_TOKEN === 'string' ? config.TG_BOT_TOKEN : '') || '',

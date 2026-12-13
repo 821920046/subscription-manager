@@ -5,7 +5,6 @@
  * 1. O(1) 反算与原暴力实现完全等价（穷举全表 + 固定向量）
  * 2. 数据表真实边界是 1900-2049；越界必须返回 null，不能静默算错
  */
-import { describe, it, expect } from 'vitest';
 import {
   lunarCalendar,
   lunarBiz,

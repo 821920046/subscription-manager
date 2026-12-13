@@ -4,7 +4,6 @@
  * JWT_SECRET 与 THIRD_PARTY_TOKEN 都是"首次使用时生成、之后必须稳定"的密钥。
  * 任何一个没落盘，都会在不同 isolate / 缓存过期后产生不一致的鉴权结果。
  */
-import { describe, it, expect, beforeEach } from 'vitest';
 import { getConfig, clearConfigCache } from '../../src/utils/config';
 import { Env } from '../../src/types';
 
@@ -46,6 +45,26 @@ describe('getConfig', () => {
 
     expect(second.jwtSecret).toBe(first.jwtSecret);
     expect(second.thirdPartyToken).toBe(first.thirdPartyToken);
+  });
+
+  it('损坏的 config JSON 在解析边界被挡住，落到安全默认值', async () => {
+    const kv = createMockKV();
+    await kv.put('config', '{broken-json');
+    const env = { SUBSCRIPTIONS_KV: kv } as unknown as Env;
+
+    const config = await getConfig(env);
+
+    expect(config.adminUsername).toBe('admin');
+    expect(config.adminPassword).toBe('password');
+    expect(config.timezone).toBe('UTC');
+    expect(config.enabledNotifiers).toEqual(['notifyx']);
+    // 损坏内容被重写为合法 JSON，后续请求不再重复走异常路径
+    const repaired = await kv.get('config');
+    expect(repaired).not.toBeNull();
+    expect(() => JSON.parse(repaired!)).not.toThrow();
+    expect((JSON.parse(repaired!) as Record<string, string>).JWT_SECRET).toBe(
+      config.jwtSecret
+    );
   });
 
   it('已有 THIRD_PARTY_TOKEN 时不得覆盖，且只必要的键才写回', async () => {

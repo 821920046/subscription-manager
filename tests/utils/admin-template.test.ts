@@ -4,7 +4,6 @@
  * 模板里的浏览器脚本写在 TS 模板字符串中，正则的反斜杠必须双写，
  * 否则下发到浏览器时会变成 /^(d{4}).../，日期输入永远匹配不上而静默退回 UTC 零点。
  */
-import { describe, it, expect } from 'vitest';
 import { renderAdminPage } from '../../src/templates/admin';
 
 describe('renderAdminPage 的日期输入处理', () => {

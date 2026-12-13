@@ -2,7 +2,6 @@
  * Lunar Calendar Utils 测试
  */
 
-import { describe, it, expect } from 'vitest';
 import {
   lunar2solar,
   addLunarPeriod,

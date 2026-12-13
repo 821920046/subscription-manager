@@ -4,7 +4,6 @@
  * 注意：此测试文件需要修复导入路径才能正常运行
  */
 
-import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 describe('Worker Routes', () => {
   describe('路由处理测试', () => {

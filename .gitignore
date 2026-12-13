@@ -36,6 +36,9 @@ yarn-error.log*
 *.tmp
 .cache/
 
+# Local assistant workspace data
+.workbuddy-ai/
+
 
 # Committed by mistake previously
 test_output.txt

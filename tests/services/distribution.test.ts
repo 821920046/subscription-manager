@@ -1,4 +1,3 @@
-import { expect, test, describe } from 'vitest';
 import { distributeWeNotifyNotifications } from '../../src/services/notification';
 import { Subscription, Config } from '../../src/types';
 

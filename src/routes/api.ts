@@ -42,6 +42,7 @@ import {
   CalcExpirySchema,
 } from '../utils/validation';
 import { jsonResponse, errorResponse, redirectResponse } from '../middleware/security';
+import { FailureLogEntry, parseFailureLogEntry, parseFailureLogIndex } from '../utils/failureLog';
 
 /**
  * API 路由上下文
@@ -416,34 +417,17 @@ async function handleConfigApi(ctx: ApiContext, method: string): Promise<Respons
 async function handleFailureLogs(ctx: ApiContext): Promise<Response> {
   try {
     const idxRaw = await ctx.env.SUBSCRIPTIONS_KV.get('reminder_failure_index');
-    let idx: Array<{ key: string; id: number }> = [];
-    if (idxRaw) {
-      try {
-        idx = JSON.parse(idxRaw) || [];
-      } catch {
-        // ignore parse error
-      }
-    }
+    const idx = idxRaw ? parseFailureLogIndex(idxRaw) : [];
     const limit = parseInt(ctx.url.searchParams.get('limit') || '50');
     const keys = idx.slice(-limit).reverse();
-    const out: Array<{
-      key: string;
-      id: number;
-      timestamp: string;
-      title: string;
-      failures: Array<{ channel: string; success: boolean }>;
-      successes: Array<{ channel: string; success: boolean }>;
-    }> = [];
+    const out: Array<FailureLogEntry & { key: string; id: number }> = [];
 
     for (const item of keys) {
       const raw = await ctx.env.SUBSCRIPTIONS_KV.get(item.key);
       if (!raw) continue;
-      try {
-        const obj = JSON.parse(raw);
-        out.push({ key: item.key, id: item.id, ...obj });
-      } catch {
-        // ignore parse error
-      }
+      const entry = parseFailureLogEntry(raw);
+      if (!entry) continue;
+      out.push({ key: item.key, id: item.id, ...entry });
     }
     return jsonResponse(out);
   } catch (e: unknown) {

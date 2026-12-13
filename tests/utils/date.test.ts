@@ -1,7 +1,6 @@
 /**
  * 时区日期工具测试（验证时区感知的天数计算）
  */
-import { describe, it, expect } from 'vitest';
 import { dayDiffInTimezone, createDayDiffer } from '../../src/utils/date';
 
 describe('dayDiffInTimezone', () => {

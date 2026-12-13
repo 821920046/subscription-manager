@@ -1,4 +1,3 @@
-import { describe, it, expect } from 'vitest';
 import { distributeWechatBotNotifications, distributeEmailNotifications } from '../../src/services/notification';
 import { Subscription, Config } from '../../src/types';
 

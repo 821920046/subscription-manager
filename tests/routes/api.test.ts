@@ -1,7 +1,6 @@
 /**
  * API 路由测试（健康检查 / 鉴权 / 会话吸销 / 导出）
  */
-import { describe, it, expect, beforeEach } from 'vitest';
 import { handleApiRequest } from '../../src/routes/api';
 import { generateJWT } from '../../src/utils/auth';
 import { clearConfigCache } from '../../src/utils/config';

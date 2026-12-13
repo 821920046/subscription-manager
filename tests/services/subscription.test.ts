@@ -2,7 +2,6 @@
  * 订阅服务测试
  */
 
-import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { SubscriptionService } from '../../src/services/subscription';
 import { Env, Subscription } from '../../src/types';
 

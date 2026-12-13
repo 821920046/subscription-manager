@@ -4,7 +4,6 @@
  * 这里同时守住「迭代次数必须留在免费档 CPU 预算内」这条不变量：
  * 100,000 次实测约 50 ms，是 10 ms 预算的 5 倍；5,000 次约 3.8 ms。
  */
-import { describe, it, expect } from 'vitest';
 import { hashPasswordPBKDF2, verifyPasswordPBKDF2 } from '../../src/utils/auth';
 
 const EXPECTED_ITERATIONS = 5000;

@@ -1,7 +1,6 @@
 /**
  * HTML 转义工具测试（防 XSS 回归）
  */
-import { describe, it, expect } from 'vitest';
 import { escapeHtml, escapeHtmlWithBreaks } from '../../src/utils/html';
 
 describe('escapeHtml', () => {

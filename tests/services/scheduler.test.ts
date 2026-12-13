@@ -10,7 +10,6 @@
  * 保留 storage.get / put / getAlarm / setAlarm / deleteAlarm 五个被用到的能力。
  */
 
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   runReminderCheck: vi.fn(),

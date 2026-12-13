@@ -5,6 +5,8 @@ import { getZonedParts } from '../utils/timezone';
 import { lunarCalendar } from '../utils/lunar';
 import { requestWithRetry } from '../utils/http';
 import { escapeHtml, escapeHtmlWithBreaks } from '../utils/html';
+import { FailureLogEntry, parseFailureLogIndex } from '../utils/failureLog';
+import { parseJson, parseStringMap } from '../utils/json';
 
 // 外部 API 响应类型定义
 interface WeChatAccessTokenResponse {
@@ -50,18 +52,6 @@ interface ResendEmailResponse {
 interface WeChatBotResponse {
   errcode: number;
   errmsg: string;
-}
-
-interface FailureLogEntry {
-  timestamp: string;
-  title: string;
-  failures: Array<{ channel: string; success: boolean }>;
-  successes: Array<{ channel: string; success: boolean }>;
-}
-
-interface FailureLogIndex {
-  key: string;
-  id: number;
 }
 
 interface WeNotifyEdgeRequestBody {
@@ -658,17 +648,10 @@ export async function sendNotificationToAllChannels(
       const key = `reminder_failure_${id}`;
       await env.SUBSCRIPTIONS_KV.put(key, JSON.stringify(payload));
       const idxRaw = await env.SUBSCRIPTIONS_KV.get('reminder_failure_index');
-      let idx: FailureLogIndex[] = [];
-      if (idxRaw) {
-        try {
-          idx = JSON.parse(idxRaw) || [];
-        } catch {
-          /* 索引损坏则重建 */
-        }
-      }
+      const idx = idxRaw ? parseFailureLogIndex(idxRaw) : [];
       idx.push({ key, id });
-      idx = idx.slice(-100);
-      await env.SUBSCRIPTIONS_KV.put('reminder_failure_index', JSON.stringify(idx));
+      const trimmed = idx.slice(-100);
+      await env.SUBSCRIPTIONS_KV.put('reminder_failure_index', JSON.stringify(trimmed));
     } catch (e) {
       console.error(`${logPrefix} 写入提醒失败日志到KV失败:`, e);
     }
@@ -806,7 +789,7 @@ export async function sendWeNotifyEdgeNotification(
     const tokenStr = config.wenotify.token.trim();
     const path = (config.wenotify.path || '/wxsend').trim();
     const joined = base + (path.startsWith('/') ? '' : '/') + path;
-    const addToken = (u: string) =>
+    const addToken = (u: string): string =>
       u + (u.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(tokenStr);
     const primaryUrl = addToken(joined);
 
@@ -1057,10 +1040,11 @@ export async function sendWebhookNotification(
     }
 
     const method = config.webhook.method || 'POST';
-    const headers = config.webhook.headers
-      ? JSON.parse(config.webhook.headers)
+    const headers: Record<string, string> = config.webhook.headers
+      ? parseStringMap(config.webhook.headers)
       : { 'Content-Type': 'application/json' };
-    const template = config.webhook.template ? JSON.parse(config.webhook.template) : null;
+    // 模板允许任意 JSON 形状，但必须先经过 unknown 边界再交给渲染函数
+    const template: unknown = config.webhook.template ? parseJson(config.webhook.template) : null;
     const payloadMode = getWebhookPayloadMode(config);
     const timestamp = new Date().toISOString();
     const shouldUseCompatiblePayload =

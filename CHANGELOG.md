@@ -5,6 +5,22 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 并且本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.6.2] - 2026-12-13
+
+类型安全收尾版本。功能、输出与线上行为不变，把 lint 的历史 `any` 告警清零，并给所有来自 KV 的 JSON 数据建立显式校验边界。
+
+### 工程
+- **新增 `src/utils/json.ts`**：`parseJson()` 先把 `JSON.parse()` 的结果收窄为 `unknown`，再由 `isRecord` / `parseJsonObject` / `parseJsonArray` / `asStringArray` / `parseStringMap` 逐层校验。损坏内容在边界变成 `null`/`[]`/`{}`，不再把 `any` 泄漏进业务代码。
+- **新增 `src/utils/failureLog.ts`**：`api.ts` 与 `notification.ts` 原来各自定义失败日志形状并直接 `JSON.parse` 成 `any`，合并为统一的解析与校验入口；索引条目与渠道列表中的坏元素被过滤而不是整条丢弃。
+- `config.ts` 的 `getRawConfig()` 走对象边界；`ENABLED_NOTIFIERS` 用 `asStringArray()` 收窄；通知渠道的自定义 headers / template 用安全解析。
+- `lunar.ts` 消除最后一个 `let` 风格告警。
+- 测试文件统一使用 Vitest 全局 API（配置原本就开启 `globals: true`），避免同一模块被解析成两个实例时测试收集为零的环境问题。
+- **lint 从 11 warning 降到 0 error / 0 warning**，typecheck 与 format:check 同步通过。
+
+### 验证
+- 新增 16 个测试：JSON 解析边界 9、失败日志解析 6、损坏 config 回归 1。
+- 全量 `npx vitest run`：**221 通过 / 2 跳过**（上版 205 通过 / 2 跳过）；`wrangler deploy --dry-run --minify` 通过，bundle `253.63 KiB / gzip 73.83 KiB`。
+
 ## [2.6.1] - 2026-12-13
 
 上线后的深度审计修复。全部问题由代码走查发现，并各自补充了回归测试；功能不变，安全性与边界正确性提升。

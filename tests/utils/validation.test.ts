@@ -2,7 +2,6 @@
  * 数据验证测试
  */
 
-import { describe, it, expect } from 'vitest';
 import {
     SubscriptionSchema,
     LoginSchema,

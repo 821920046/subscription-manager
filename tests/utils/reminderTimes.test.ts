@@ -5,7 +5,6 @@
  * 让 99%+ 的定时唤醒只花 1 次 KV 读就能提前返回。
  */
 
-import { describe, it, expect } from 'vitest';
 import {
   REMINDER_TIMES_KEY,
   isValidSlot,
