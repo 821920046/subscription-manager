@@ -255,11 +255,12 @@ describe('Notification Service', () => {
     it('应该在未启用任何通知渠道时直接返回', async () => {
       const spy = vi.spyOn(console, 'log');
 
-      await sendNotificationToAllChannels('title', 'content', {
+      const results = await sendNotificationToAllChannels('title', 'content', {
         ...mockConfig,
         enabledNotifiers: [],
       }, null, '[测试]');
 
+      expect(results).toEqual([]);
       spy.mockRestore();
     });
 
@@ -277,10 +278,16 @@ describe('Notification Service', () => {
 
       global.fetch = mockFetch;
 
-      await sendNotificationToAllChannels('title', 'content', {
+      const results = await sendNotificationToAllChannels('title', 'content', {
         ...mockConfig,
         enabledNotifiers: ['notifyx', 'telegram'],
       }, mockEnv, '[测试]');
+
+      // 调用方能拿到逐渠道真实结果，不能谎报全部成功
+      expect(results).toEqual([
+        { channel: 'notifyx', success: true },
+        { channel: 'telegram', success: false },
+      ]);
 
       // 验证失败日志已写入 KV
       const failureLog = await mockEnv.SUBSCRIPTIONS_KV.get('reminder_failure_index');

@@ -20,3 +20,17 @@ describe('renderAdminPage 的日期输入处理', () => {
     expect(html).not.toContain("new Date(String(value) + 'T00:00:00Z')");
   });
 });
+
+describe('renderAdminPage 的测试通知入口', () => {
+  const html = renderAdminPage('UTC');
+
+  it('测试通知是卡片上常驻可见的按钮，不藏在 ··· 菜单里', () => {
+    expect(html).toContain('class="test-notify-btn" data-action="test"');
+    expect(html).toContain('<span>测试通知</span>');
+  });
+
+  it('··· 菜单里不再重复放测试通知，避免出现两个入口', () => {
+    const menuBlock = html.slice(html.indexOf("'<div class=\"menu\">'"), html.indexOf("'</div>'"));
+    expect(menuBlock).not.toContain('data-action="test"');
+  });
+});

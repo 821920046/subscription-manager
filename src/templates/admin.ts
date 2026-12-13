@@ -309,8 +309,6 @@ function renderCard(sub) {
     menu = '<div class="menu">' +
       '<button type="button" class="menu-item" data-action="toggle" data-id="' + esc(sub.id) + '">' +
         ic(sub.isActive === false ? 'toggle-off' : 'toggle-on') + '<span>' + (sub.isActive === false ? '启用' : '停用') + '</span></button>' +
-      '<button type="button" class="menu-item" data-action="test" data-id="' + esc(sub.id) + '">' +
-        ic('bell') + '<span>测试通知</span></button>' +
       '<button type="button" class="menu-item danger" data-action="delete" data-id="' + esc(sub.id) + '">' +
         ic('trash') + '<span>删除</span></button>' +
     '</div>';
@@ -327,6 +325,9 @@ function renderCard(sub) {
     '<div class="sub-right">' +
       '<div class="days' + daysClass + '"><span class="days-num">' + daysNum + '</span><span class="days-unit">' + daysUnit + '</span></div>' +
       '<span class="badge ' + status.cls + '">' + status.text + '</span>' +
+      '<button type="button" class="test-notify-btn" data-action="test" data-id="' + esc(sub.id) + '" title="发送一条真实提醒到所有已启用渠道" aria-label="测试通知">' +
+        ic('bell') + '<span>测试通知</span>' +
+      '</button>' +
     '</div>' +
     '<button type="button" class="more' + (openMenuId === sub.id ? ' is-open' : '') + '" data-action="menu" data-id="' + esc(sub.id) + '" aria-label="更多操作">' + ic('more') + '</button>' +
     menu +
@@ -712,9 +713,9 @@ async function testNotify(id) {
   try {
     var res = await fetch('/api/subscriptions/' + id + '/test-notify', { method: 'POST', credentials: 'include' });
     var result = await res.json();
-    showToast(result.success ? '测试通知已发送' : (result.message || '发送失败'), result.success ? 'success' : 'error');
+    showToast(result.message || (result.success ? '测试通知已发送' : '发送失败'), result.success ? 'success' : 'error');
   } catch (e) {
-    showToast('发送失败', 'error');
+    showToast('测试失败，请检查网络后重试', 'error');
   }
 }
 

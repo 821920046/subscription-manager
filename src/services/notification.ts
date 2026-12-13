@@ -459,6 +459,11 @@ function stripMarkdown(content: string): string {
  * 原实现逐个 `await`，典型墙钟 2–12 秒、最坏 192 秒；并行后为最慢单渠道耗时。
  * 各渠道内部的重试与错误语义保持不变。
  */
+export interface ChannelSendResult {
+  channel: string;
+  success: boolean;
+}
+
 export async function sendNotificationToAllChannels(
   title: string,
   commonContent: string,
@@ -466,10 +471,10 @@ export async function sendNotificationToAllChannels(
   env: Env | null = null,
   logPrefix = '[定时任务]',
   subscriptions: Subscription[] | null = null
-): Promise<void> {
+): Promise<ChannelSendResult[]> {
   if (!config.enabledNotifiers || config.enabledNotifiers.length === 0) {
     console.log(`${logPrefix} 未启用任何通知渠道。`);
-    return;
+    return [];
   }
 
   const tasks: ChannelTask[] = [];
@@ -682,6 +687,8 @@ export async function sendNotificationToAllChannels(
       console.error(`${logPrefix} 管理员告警发送失败:`, e);
     }
   }
+
+  return results;
 }
 
 /** 任一子任务成功即视为该渠道成功（与原 per-target 聚合语义一致） */
@@ -689,7 +696,7 @@ function anySuccess(results: PromiseSettledResult<boolean>[]): boolean {
   return results.some((r) => r.status === 'fulfilled' && r.value === true);
 }
 
-const CHANNEL_LABELS: Record<string, string> = {
+export const CHANNEL_LABELS: Record<string, string> = {
   notifyx: 'NotifyX',
   wenotify: 'WeNotify Edge',
   wechatOfficialAccount: '微信公众号',

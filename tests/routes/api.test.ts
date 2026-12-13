@@ -108,6 +108,60 @@ describe('API routes', () => {
     expect(config.ADMIN_PASSWORD).toBeUndefined();
   });
 
+  it('POST /api/subscriptions/:id/test-notify 如实返回渠道结果，失败不谎报成功', async () => {
+    const kv = createMockKV();
+    await kv.put(
+      'subscription:s1',
+      JSON.stringify({
+        id: 's1',
+        name: 'Netflix',
+        periodValue: 1,
+        periodUnit: 'month',
+        expiryDate: '2030-01-01',
+        isActive: true,
+        reminderDays: 7,
+      })
+    );
+    await kv.put(
+      'config',
+      JSON.stringify({
+        ADMIN_USERNAME: 'admin',
+        ADMIN_PASSWORD: 'password',
+        JWT_SECRET: JWT,
+        TOKEN_VALID_FROM: 0,
+        ENABLED_NOTIFIERS: ['telegram'],
+        TG_BOT_TOKEN: 'token',
+        TG_CHAT_ID: 'chat',
+      })
+    );
+    const originalFetch = global.fetch;
+    global.fetch = vi.fn().mockRejectedValue(new Error('network down')) as never;
+
+    try {
+      const res = await handleApiRequest(
+        new Request('https://example.com/api/subscriptions/s1/test-notify', {
+          method: 'POST',
+          headers: {
+            Cookie: `token=${await generateJWT('admin', JWT)}`,
+            Origin: 'https://example.com',
+          },
+        }),
+        { SUBSCRIPTIONS_KV: kv } as never
+      );
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as {
+        success: boolean;
+        message: string;
+        channels: Array<{ channel: string; success: boolean }>;
+      };
+      expect(body.success).toBe(false);
+      expect(body.message).toContain('Telegram 失败');
+      expect(body.channels).toEqual([{ channel: 'telegram', success: false }]);
+    } finally {
+      global.fetch = originalFetch;
+    }
+  });
+
   it('未认证的 /api/logout 不得让全站 token 失效', async () => {
     const kv = createMockKV();
     await kv.put(

@@ -16,6 +16,7 @@ import {
   sendEmailNotification,
   sendBarkNotification,
   formatNotificationContent,
+  CHANNEL_LABELS,
 } from '../services/notification';
 import { getConfig, getRawConfig, clearConfigCache } from '../utils/config';
 import {
@@ -719,7 +720,7 @@ async function handleSubscriptionByIdApi(ctx: ApiContext): Promise<Response> {
       sub.daysRemaining = dayDiffInTimezone(expiry, now, ctx.config.timezone || 'UTC');
 
       const content = formatNotificationContent([sub], ctx.config);
-      await sendNotificationToAllChannels(
+      const results = await sendNotificationToAllChannels(
         '订阅提醒测试',
         content,
         ctx.config,
@@ -727,7 +728,24 @@ async function handleSubscriptionByIdApi(ctx: ApiContext): Promise<Response> {
         '[手动测试]',
         [sub]
       );
-      return jsonResponse({ success: true, message: '已发送' });
+
+      if (results.length === 0) {
+        return jsonResponse({
+          success: false,
+          message: '未启用任何通知渠道，请先在配置页勾选并保存',
+        });
+      }
+      const label = (channel: string): string => CHANNEL_LABELS[channel] || channel;
+      const failed = results.filter((r) => !r.success);
+      const success = failed.length === 0;
+      const detail = results
+        .map((r) => `${label(r.channel)} ${r.success ? '成功' : '失败'}`)
+        .join('、');
+      return jsonResponse({
+        success,
+        message: `${success ? '已发送到' : '部分渠道发送失败：'}${detail}`,
+        channels: results,
+      });
     } catch (e: unknown) {
       const message = e instanceof Error ? e.message : '未知错误';
       return errorResponse(message, 500);
