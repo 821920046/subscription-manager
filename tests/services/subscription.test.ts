@@ -56,6 +56,39 @@ describe('Subscription Service', () => {
             expect(result.subscription?.name).toBe('Netflix');
         });
 
+        it('月末到期的月付订阅，自动续期后始终落在月末而不是漂到下月初', async () => {
+            const result = await service.createSubscription({
+                name: '月末订阅',
+                expiryDate: '2026-01-31T00:00:00.000Z',
+                periodValue: 1,
+                periodUnit: 'month',
+                autoRenew: true,
+            } as Partial<Subscription>);
+
+            expect(result.success).toBe(true);
+            const next = new Date(result.subscription!.expiryDate!);
+            // 续期到"不早于现在的第一个到期日"
+            expect(next.getTime()).toBeGreaterThanOrEqual(Date.now());
+            // 该日必须是当月最后一天（修复前会停在每月 3 号）
+            const lastDay = new Date(Date.UTC(next.getUTCFullYear(), next.getUTCMonth() + 1, 0));
+            expect(next.getUTCDate()).toBe(lastDay.getUTCDate());
+        });
+
+        it('周期值非法（小数）时按 1 推进，不会卡死', async () => {
+            const result = await service.createSubscription({
+                name: '脏数据订阅',
+                expiryDate: '2026-01-31T00:00:00.000Z',
+                periodValue: 0.5,
+                periodUnit: 'month',
+                autoRenew: true,
+            } as Partial<Subscription>);
+
+            expect(result.success).toBe(true);
+            expect(new Date(result.subscription!.expiryDate!).getTime()).toBeGreaterThanOrEqual(
+                Date.now()
+            );
+        });
+
         it('应该拒绝缺少必填字段的订阅', async () => {
             const subscription: Partial<Subscription> = {
                 name: 'Netflix',

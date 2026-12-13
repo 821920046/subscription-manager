@@ -16,7 +16,11 @@ import {
   renderToastHost,
 } from './shared';
 
-export function renderCalendarPage(timezone: string, calendarToken: string): string {
+export function renderCalendarPage(
+  timezone: string,
+  calendarToken: string,
+  baseCurrency = 'CNY'
+): string {
   return `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -77,6 +81,8 @@ ${CLOCK_JS}
 
 var TIMEZONE = ${JSON.stringify(timezone || 'UTC')};
 var CALENDAR_TOKEN = ${JSON.stringify(calendarToken)};
+// 订阅没填币种时按基础货币显示（与管理页、iCal 同一规则）
+var BASE_CURRENCY = ${JSON.stringify((baseCurrency || 'CNY').toUpperCase())};
 var icalUrl = location.origin + '/api/calendar.ics?token=' + encodeURIComponent(CALENDAR_TOKEN);
 
 function pad(n) { return n < 10 ? '0' + n : String(n); }
@@ -88,15 +94,24 @@ function monthKeyOf(sub) {
   return { year: +m[1], month: +m[2], day: +m[3] };
 }
 
-function advanceByPeriod(parts, sub) {
-  var d = new Date(Date.UTC(parts.year, parts.month - 1, parts.day));
+function advanceByPeriod(parts, sub, anchorDay) {
   var value = sub.periodValue && sub.periodValue > 0 ? sub.periodValue : 1;
   var unit = sub.periodUnit || 'month';
   // 农历订阅无法在浏览器精确换算，日历页只展示首个到期日；
   // 完整展开（含农历公历换算）由服务端 iCal 订阅源负责。
-  if (unit === 'day') d.setUTCDate(d.getUTCDate() + value);
-  else if (unit === 'month') d.setUTCMonth(d.getUTCMonth() + value);
-  else d.setUTCFullYear(d.getUTCFullYear() + value);
+  var d;
+  if (unit === 'day') {
+    d = new Date(Date.UTC(parts.year, parts.month - 1, parts.day));
+    d.setUTCDate(d.getUTCDate() + value);
+  } else {
+    // 与服务端 addPeriodClamped 一致：目标月没有该日期时钳到月末（1-31 + 1 月 = 2-28），
+    // 不溢出到 3 月；anchorDay 让月末日期在连续推进时保持在月末。
+    d = new Date(Date.UTC(parts.year, parts.month - 1, 1));
+    if (unit === 'month') d.setUTCMonth(d.getUTCMonth() + value);
+    else d.setUTCFullYear(d.getUTCFullYear() + value);
+    var lastDay = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+    d.setUTCDate(Math.min(anchorDay, lastDay));
+  }
   return { year: d.getUTCFullYear(), month: d.getUTCMonth() + 1, day: d.getUTCDate() };
 }
 
@@ -112,9 +127,10 @@ function eventsForMonth(year, month) {
     var parts = monthKeyOf(sub);
     if (!parts) continue;
     var guard = 0;
+    var anchorDay = parts.day;
     // 从订阅到期日向前推进到视图月份（最多 600 次，防止异常数据死循环）
     while ((parts.year < year || (parts.year === year && parts.month < month)) && guard++ < 600) {
-      parts = advanceByPeriod(parts, sub);
+      parts = advanceByPeriod(parts, sub, anchorDay);
     }
     if (guard >= 600) continue;
     if (parts.year === year && parts.month === month) {
@@ -175,7 +191,10 @@ function renderCalendar() {
       pad(viewMonth) + '-' + pad(ev.day),
       ev.sub.name + (ev.lunar ? '（农历）' : ''),
       typeof ev.sub.price === 'number'
-        ? ((ev.sub.currency || 'CNY') === 'CNY' ? '¥' : (ev.sub.currency || '') + ' ') + ev.sub.price
+        ? (function () {
+            var code = ev.sub.currency || BASE_CURRENCY;
+            return (code === 'CNY' ? '¥' : code + ' ') + ev.sub.price;
+          })()
         : '-',
       ev.sub.autoRenew ? '自动续期' : '需手动续期',
     ];

@@ -92,6 +92,88 @@ describe('API routes', () => {
     expect(res.status).toBe(403);
   });
 
+  /** 带有效会话的同源 JSON 写请求 */
+  async function authedJson(
+    kv: ReturnType<typeof createMockKV>,
+    path: string,
+    payload: unknown,
+    extraHeaders: Record<string, string> = {}
+  ): Promise<Response> {
+    await kv.put(
+      'config',
+      JSON.stringify({ ADMIN_USERNAME: 'admin', JWT_SECRET: JWT, TOKEN_VALID_FROM: 0 })
+    );
+    const token = await generateJWT('admin', JWT);
+    return handleApiRequest(
+      new Request('https://example.com/api' + path, {
+        method: 'POST',
+        headers: {
+          Cookie: `token=${token}`,
+          'Content-Type': 'application/json',
+          ...extraHeaders,
+        },
+        body: JSON.stringify(payload),
+      }),
+      { SUBSCRIPTIONS_KV: kv } as never
+    );
+  }
+
+  it('到期计算器：1 月 31 日 + 1 个月得到 2 月 28 日，而不是 3 月 3 日', async () => {
+    const kv = createMockKV();
+    const res = await authedJson(kv, '/calc-expiry', {
+      startDate: '2026-01-31',
+      periodValue: 1,
+      periodUnit: 'month',
+    });
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { expiryDate: string }).expiryDate).toBe('2026-02-28');
+  });
+
+  it('配置部分更新：只覆盖请求里给出的字段，其余配置保持不变', async () => {
+    const kv = createMockKV();
+    const res = await authedJson(kv, '/config', { TIMEZONE: 'Asia/Tokyo' });
+    expect(res.status).toBe(200);
+    const stored = JSON.parse((await kv.get('config')) ?? '{}') as Record<string, unknown>;
+    expect(stored.TIMEZONE).toBe('Asia/Tokyo');
+    expect(stored.JWT_SECRET).toBe(JWT);
+    expect(stored.ADMIN_USERNAME).toBe('admin');
+  });
+
+  it('超限的请求体返回 413（Content-Length 声明过大，不读取内容）', async () => {
+    const kv = createMockKV();
+    const res = await authedJson(kv, '/calc-expiry', {}, { 'Content-Length': String(10 * 1024 * 1024) });
+    expect(res.status).toBe(413);
+  });
+
+  it('超限的请求体返回 413（实际内容过大）', async () => {
+    const kv = createMockKV();
+    const res = await authedJson(kv, '/calc-expiry', { padding: 'x'.repeat(100 * 1024) });
+    expect(res.status).toBe(413);
+  });
+
+  it('未登录的登录接口同样限制请求体大小', async () => {
+    const kv = createMockKV();
+    const res = await handleApiRequest(
+      new Request('https://example.com/api/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'a', password: 'x'.repeat(100 * 1024) }),
+      }),
+      { SUBSCRIPTIONS_KV: kv } as never
+    );
+    expect(res.status).toBe(413);
+  });
+
+  it('备份导入上限 2 MB：超过返回 413，未超过但内容非法仍返回 400', async () => {
+    const tooBig = createMockKV();
+    const res1 = await authedJson(tooBig, '/import', { pad: 'x'.repeat(2 * 1024 * 1024 + 1024) });
+    expect(res1.status).toBe(413);
+
+    const small = createMockKV();
+    const res2 = await authedJson(small, '/import', { version: 1, subscriptions: [{ id: 'x' }] });
+    expect(res2.status).toBe(400);
+  });
+
   it('/api/dev/reset-login 已移除，伪造 localhost Host 也无法重置管理员密码', async () => {
     const kv = createMockKV();
     const res = await handleApiRequest(

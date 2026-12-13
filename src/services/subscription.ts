@@ -5,6 +5,7 @@ import { getCurrentTimeInTimezone, createDayDiffer } from '../utils/date';
 import { getZonedParts, zonedToUtc } from '../utils/timezone';
 import { collectSlots, readSlots, writeSlots } from '../utils/reminderTimes';
 import { CONFIG } from '../config/constants';
+import { addPeriodClamped } from '../utils/period';
 
 /**
  * Calculate the next expiry date based on period
@@ -25,6 +26,9 @@ function calculateNextExpiryDate(
   // If date is already in future (>= target), no need to calculate
   if (nextExpiry >= targetDate) return nextExpiry;
 
+  // 0、负数或小数的周期值会让下面的循环推不动；旧数据可能绕过校验，这里兜底为正整数
+  const step = Math.max(1, Math.trunc(periodValue));
+
   if (useLunar) {
     const zoned = getZonedParts(nextExpiry, timezone);
     let lunarData = lunarCalendar.solar2lunar(zoned.year, zoned.month, zoned.day);
@@ -32,7 +36,7 @@ function calculateNextExpiryDate(
     if (!lunarData) return nextExpiry;
 
     while (nextExpiry < targetDate) {
-      const nextLunar = lunarBiz.addLunarPeriod(lunarData, periodValue, periodUnit);
+      const nextLunar = lunarBiz.addLunarPeriod(lunarData, step, periodUnit);
       const solar = lunarBiz.lunar2solar(nextLunar);
       if (!solar) break;
       // 显式用 UTC 构造：new Date(y, m, d) 依赖运行时本地时区，
@@ -42,15 +46,11 @@ function calculateNextExpiryDate(
       lunarData = { ...nextLunar, yearStr: '', monthStr: '', dayStr: '', fullStr: '' };
     }
   } else {
+    // 连续推进时沿用首次到期日的"日"：1-31 → 2-28 → 3-31，而不是漂到每月 3 号
+    const anchorDay = nextExpiry.getUTCDate();
     while (nextExpiry < targetDate) {
       // 同上：日期推进一律走 UTC 方法，保证与存储格式（UTC 午夜）一致
-      if (periodUnit === 'day') {
-        nextExpiry.setUTCDate(nextExpiry.getUTCDate() + periodValue);
-      } else if (periodUnit === 'month') {
-        nextExpiry.setUTCMonth(nextExpiry.getUTCMonth() + periodValue);
-      } else if (periodUnit === 'year') {
-        nextExpiry.setUTCFullYear(nextExpiry.getUTCFullYear() + periodValue);
-      }
+      nextExpiry = addPeriodClamped(nextExpiry, periodUnit, step, anchorDay);
     }
   }
   return nextExpiry;

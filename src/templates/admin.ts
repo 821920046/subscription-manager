@@ -528,8 +528,10 @@ function openModal(id) {
   document.getElementById('phone').value = '';
 
   var today = new Date();
-  var next = new Date(today.getTime());
-  next.setMonth(next.getMonth() + 1);
+  // 新建表单的默认到期日：一个月后的同一天；目标月没有该日期时取月末（1-31 → 2-28），不溢出到 3 月
+  var nextMonth = new Date(today.getFullYear(), today.getMonth() + 1, 1);
+  var lastDay = new Date(nextMonth.getFullYear(), nextMonth.getMonth() + 1, 0).getDate();
+  var next = new Date(nextMonth.getFullYear(), nextMonth.getMonth(), Math.min(today.getDate(), lastDay));
   document.getElementById('startDate').value = toDateInput(today);
   document.getElementById('expiryDate').value = toDateInput(next);
   document.getElementById('cancelByDate').value = '';

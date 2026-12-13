@@ -29,6 +29,24 @@ describe('iCal 工具', () => {
     expect(escapeIcsText('a,b;c\\d\ne')).toBe('a\\,b\\;c\\\\d\\ne');
   });
 
+  it('回车（CRLF 或单独 CR）不会残留在输出里', () => {
+    expect(escapeIcsText('A\r\nB')).toBe('A\\nB');
+    expect(escapeIcsText('A\rB')).toBe('A\\nB');
+    expect(escapeIcsText('A\r\nB')).not.toContain('\r');
+  });
+
+  it('金额按订阅币种显示，没填币种时用基础货币', () => {
+    const describe = (overrides: Partial<Subscription>, fallback?: string) =>
+      buildCalendarEvents([{ ...base, price: 9.99, ...overrides }], 1, fallback)[0].description;
+
+    expect(describe({ currency: 'USD' })).toContain('金额: USD 9.99');
+    expect(describe({ currency: 'usd' })).toContain('金额: USD 9.99');
+    expect(describe({ currency: 'CNY' })).toContain('金额: ¥9.99');
+    expect(describe({}, 'CNY')).toContain('金额: ¥9.99');
+    expect(describe({}, 'USD')).toContain('金额: USD 9.99');
+    expect(describe({ currency: 'USD' })).not.toContain('¥');
+  });
+
   it('日期转成 YYYYMMDD', () => {
     expect(toIcsDate('2030-01-15')).toBe('20300115');
   });
@@ -52,6 +70,23 @@ describe('iCal 工具', () => {
 
   it('非法到期日返回空数组，不抛出异常', () => {
     expect(expandExpiryDates({ ...base, expiryDate: 'not-a-date' }, 3)).toEqual([]);
+  });
+
+  it('月末到期日连续推进保持在月末，不漂到下月初', () => {
+    expect(expandExpiryDates({ ...base, expiryDate: '2026-01-31T00:00:00.000Z' }, 5)).toEqual([
+      '2026-01-31',
+      '2026-02-28',
+      '2026-03-31',
+      '2026-04-30',
+      '2026-05-31',
+    ]);
+  });
+
+  it('闰日按年推进钳到 2 月 28 日', () => {
+    expect(expandExpiryDates({ ...base, expiryDate: '2028-02-29T00:00:00.000Z', periodUnit: 'year' }, 2)).toEqual([
+      '2028-02-29',
+      '2029-02-28',
+    ]);
   });
 
   it('停用的订阅不进日历事件', () => {

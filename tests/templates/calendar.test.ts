@@ -24,4 +24,17 @@ describe('renderCalendarPage', () => {
     expect(html).toContain('/^(\\d{4})-(\\d{2})-(\\d{2})$/');
     expect(html).not.toContain('/^(d{4})-(d{2})-(d{2})$/');
   });
+
+  it('没填币种的订阅按基础货币显示金额，而不是写死人民币', () => {
+    expect(html).toContain('var BASE_CURRENCY = "CNY"');
+    const usd = renderCalendarPage('UTC', 'token-abc', 'USD');
+    expect(usd).toContain('var BASE_CURRENCY = "USD"');
+    expect(usd).toContain('ev.sub.currency || BASE_CURRENCY');
+    expect(usd).not.toContain("ev.sub.currency || 'CNY'");
+  });
+
+  it('月末日期在页面上按钳到月末的规则推进', () => {
+    expect(html).toContain('Math.min(anchorDay, lastDay)');
+    expect(html).toContain('advanceByPeriod(parts, sub, anchorDay)');
+  });
 });

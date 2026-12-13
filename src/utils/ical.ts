@@ -10,6 +10,7 @@
 
 import { Subscription } from '../types';
 import { lunarBiz, lunarCalendar } from './lunar';
+import { addPeriodClamped } from './period';
 
 export interface CalendarEvent {
   uid: string;
@@ -26,9 +27,12 @@ const ICAL_ESCAPE: Record<string, string> = {
   '\n': '\\n',
 };
 
-/** RFC 5545 文本转义：反斜杠、分号、逗号、换行 */
+/**
+ * RFC 5545 文本转义：反斜杠、分号、逗号、换行。
+ * 先把回车统一成换行：裸回车会被日历客户端当成行结束，残留会破坏整个文件的结构。
+ */
 export function escapeIcsText(value: string): string {
-  return value.replace(/[\\;,\n]/g, (ch) => ICAL_ESCAPE[ch]);
+  return value.replace(/\r\n?/g, '\n').replace(/[\\;,\n]/g, (ch) => ICAL_ESCAPE[ch]);
 }
 
 /** YYYY-MM-DD -> YYYYMMDD（DTSTART 用 VALUE=DATE，全天事件） */
@@ -55,8 +59,10 @@ export function expandExpiryDates(sub: Subscription, count = 12): string[] {
   if (Number.isNaN(current.getTime())) return dates;
   dates.push(formatYmd(current));
 
-  const value = sub.periodValue && sub.periodValue > 0 ? sub.periodValue : 1;
+  const value = sub.periodValue && sub.periodValue > 0 ? Math.trunc(sub.periodValue) : 1;
   const unit = sub.periodUnit || 'month';
+  // 连续推进时沿用首次到期日的"日"：1-31 → 2-28 → 3-31
+  const anchorDay = current.getUTCDate();
 
   for (let i = 1; i < count; i++) {
     if (sub.useLunar) {
@@ -70,23 +76,23 @@ export function expandExpiryDates(sub: Subscription, count = 12): string[] {
       const solar = lunarBiz.lunar2solar(next);
       if (!solar) break;
       current = new Date(Date.UTC(solar.year, solar.month - 1, solar.day));
-    } else if (unit === 'day') {
-      current = new Date(current.getTime());
-      current.setUTCDate(current.getUTCDate() + value);
-    } else if (unit === 'month') {
-      current = new Date(current.getTime());
-      current.setUTCMonth(current.getUTCMonth() + value);
     } else {
-      current = new Date(current.getTime());
-      current.setUTCFullYear(current.getUTCFullYear() + value);
+      current = addPeriodClamped(current, unit, value, anchorDay);
     }
     dates.push(formatYmd(current));
   }
   return dates;
 }
 
-/** 把订阅列表展开成日历事件（停用的订阅不进日历） */
-export function buildCalendarEvents(subscriptions: Subscription[], count = 12): CalendarEvent[] {
+/**
+ * 把订阅列表展开成日历事件（停用的订阅不进日历）。
+ * defaultCurrency 是基础货币：订阅没填币种时按它显示金额。
+ */
+export function buildCalendarEvents(
+  subscriptions: Subscription[],
+  count = 12,
+  defaultCurrency = 'CNY'
+): CalendarEvent[] {
   const events: CalendarEvent[] = [];
   for (const sub of subscriptions) {
     if (sub.isActive === false) continue;
@@ -94,7 +100,10 @@ export function buildCalendarEvents(subscriptions: Subscription[], count = 12): 
     const descriptionParts: string[] = [];
     if (sub.customType) descriptionParts.push(`类型: ${sub.customType}`);
     if (sub.country) descriptionParts.push(`运营商: ${sub.country}`);
-    if (typeof sub.price === 'number') descriptionParts.push(`金额: ¥${sub.price}`);
+    if (typeof sub.price === 'number') {
+      const code = (sub.currency || defaultCurrency).toUpperCase();
+      descriptionParts.push(`金额: ${code === 'CNY' ? '¥' : `${code} `}${sub.price}`);
+    }
     if (sub.useLunar) descriptionParts.push('农历周期');
     const description = descriptionParts.join(' · ');
 

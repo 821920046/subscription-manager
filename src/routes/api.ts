@@ -46,6 +46,9 @@ import { jsonResponse, errorResponse, redirectResponse } from '../middleware/sec
 import { FailureLogEntry, parseFailureLogEntry, parseFailureLogIndex } from '../utils/failureLog';
 import { buildCalendarEvents, buildIcs } from '../utils/ical';
 import { parseBackup, RESTORABLE_CONFIG_KEYS } from '../utils/backup';
+import { addPeriodClamped } from '../utils/period';
+import { BodyTooLargeError, MAX_BODY_BYTES, readBodyText } from '../utils/http';
+import { parseJsonObject } from '../utils/json';
 
 /**
  * API 路由上下文
@@ -98,6 +101,36 @@ function handleHealth(ctx: ApiContext): Response {
     200,
     { 'Cache-Control': 'no-store' }
   );
+}
+
+type JsonBodyResult =
+  | { ok: true; json: Record<string, unknown> }
+  | { ok: false; response: Response };
+
+/**
+ * 读取 JSON 请求体并限制大小。
+ *
+ * 所有读取请求体的接口都应经由这里：Worker 内存上限只有 128 MB，而平台允许的请求体
+ * 远大于此，不设上限时任何人都能用一个超大请求把 isolate 撑爆。超过上限返回 413。
+ */
+async function readJsonBody(
+  ctx: ApiContext,
+  maxBytes = MAX_BODY_BYTES.json
+): Promise<JsonBodyResult> {
+  let text: string;
+  try {
+    text = await readBodyText(ctx.request, maxBytes);
+  } catch (error: unknown) {
+    if (error instanceof BodyTooLargeError) {
+      return { ok: false, response: errorResponse('请求体过大', 413) };
+    }
+    return { ok: false, response: errorResponse('无法读取请求体', 400) };
+  }
+  const json = parseJsonObject(text);
+  if (!json) {
+    return { ok: false, response: errorResponse('Invalid request', 400) };
+  }
+  return { ok: true, json };
 }
 
 /**
@@ -204,8 +237,9 @@ async function handleLogin(ctx: ApiContext): Promise<Response> {
       return errorResponse('请求过于频繁', 429);
     }
 
-    const json = await ctx.request.json();
-    const body = await LoginSchema.parseAsync(json);
+    const read = await readJsonBody(ctx);
+    if (!read.ok) return read.response;
+    const body = await LoginSchema.parseAsync(read.json);
 
     const expectedUser = ctx.config.adminUsername || 'admin';
     const expectedPass = ctx.config.adminPassword || 'password';
@@ -310,8 +344,9 @@ async function handleThirdPartyNotify(ctx: ApiContext): Promise<Response> {
       return errorResponse('Unauthorized', 403);
     }
 
-    const json = await ctx.request.json();
-    const body = await ThirdPartyNotifySchema.parseAsync(json);
+    const read = await readJsonBody(ctx);
+    if (!read.ok) return read.response;
+    const body = await ThirdPartyNotifySchema.parseAsync(read.json);
 
     await sendNotificationToAllChannels(
       body.title,
@@ -364,12 +399,13 @@ async function handleConfigApi(ctx: ApiContext, method: string): Promise<Respons
 
   if (method === 'POST') {
     try {
-      const json: Record<string, unknown> = await ctx.request.json();
-      const body = await ConfigSchema.partial().parseAsync(json);
+      const read = await readJsonBody(ctx);
+      if (!read.ok) return read.response;
+      const body = await ConfigSchema.partial().parseAsync(read.json);
       const currentRawConfig = await getRawConfig(ctx.env);
 
       // 仅覆盖请求中显式提供的字段，避免部分更新时清空其它已保存配置
-      const providedKeys = new Set(Object.keys(json));
+      const providedKeys = new Set(Object.keys(read.json));
       const bodyRecord = body as Record<string, unknown>;
       const updatedConfig: Record<string, unknown> = { ...currentRawConfig };
       for (const key of providedKeys) {
@@ -454,9 +490,10 @@ async function handleFailureLogs(ctx: ApiContext): Promise<Response> {
  */
 async function handleTestNotification(ctx: ApiContext): Promise<Response> {
   try {
-    const json = await ctx.request.json();
+    const read = await readJsonBody(ctx);
+    if (!read.ok) return read.response;
     // 使用 Zod 验证
-    const body = await TestNotificationSchema.parseAsync(json);
+    const body = await TestNotificationSchema.parseAsync(read.json);
     // 掩码占位视为“未修改”，回退到已保存的凭据
     const bodyRec = body as Record<string, unknown>;
     for (const key of SECRET_CONFIG_KEYS) {
@@ -608,7 +645,9 @@ function formatDateOnly(date: Date): string {
  */
 async function handleCalcExpiry(ctx: ApiContext): Promise<Response> {
   try {
-    const body = await CalcExpirySchema.parseAsync(await ctx.request.json());
+    const read = await readJsonBody(ctx);
+    if (!read.ok) return read.response;
+    const body = await CalcExpirySchema.parseAsync(read.json);
     const start = parseDateOnly(body.startDate);
     if (!start) {
       return errorResponse('开始日期格式应为 YYYY-MM-DD', 400);
@@ -633,14 +672,8 @@ async function handleCalcExpiry(ctx: ApiContext): Promise<Response> {
       });
     }
 
-    const next = new Date(start.getTime());
-    if (body.periodUnit === 'day') {
-      next.setUTCDate(next.getUTCDate() + body.periodValue);
-    } else if (body.periodUnit === 'month') {
-      next.setUTCMonth(next.getUTCMonth() + body.periodValue);
-    } else {
-      next.setUTCFullYear(next.getUTCFullYear() + body.periodValue);
-    }
+    // 目标月没有对应日期时钳到月末（1-31 + 1 月 = 2-28），不溢出到 3 月
+    const next = addPeriodClamped(start, body.periodUnit, body.periodValue);
     return jsonResponse({ expiryDate: formatDateOnly(next) });
   } catch (error: unknown) {
     if (error instanceof z.ZodError) {
@@ -686,7 +719,7 @@ async function handleCalendarFeed(ctx: ApiContext): Promise<Response> {
 
   const service = new SubscriptionService(ctx.env);
   const subscriptions = await service.getAllSubscriptions();
-  const events = buildCalendarEvents(subscriptions, 12);
+  const events = buildCalendarEvents(subscriptions, 12, ctx.config.baseCurrency || 'CNY');
   const ics = buildIcs(events, '订阅到期提醒');
 
   return new Response(ics, {
@@ -734,8 +767,11 @@ async function handleExport(ctx: ApiContext): Promise<Response> {
 async function handleImport(ctx: ApiContext): Promise<Response> {
   let text: string;
   try {
-    text = await ctx.request.text();
-  } catch {
+    text = await readBodyText(ctx.request, MAX_BODY_BYTES.importBody);
+  } catch (error: unknown) {
+    if (error instanceof BodyTooLargeError) {
+      return errorResponse('备份文件过大，最多支持 2 MB', 413);
+    }
     return errorResponse('无法读取备份文件', 400);
   }
   const backup = parseBackup(text);
@@ -798,8 +834,9 @@ async function handleSubscriptionsApi(ctx: ApiContext): Promise<Response> {
 
   if (ctx.method === 'POST') {
     try {
-      const json = await ctx.request.json();
-      const sub = await SubscriptionSchema.parseAsync(json);
+      const read = await readJsonBody(ctx);
+      if (!read.ok) return read.response;
+      const sub = await SubscriptionSchema.parseAsync(read.json);
       const result = await subscriptionService.createSubscription(sub);
       if (result.success) await requestReschedule(ctx.env);
       return jsonResponse(result, result.success ? 201 : 400);
@@ -870,11 +907,9 @@ async function handleSubscriptionByIdApi(ctx: ApiContext): Promise<Response> {
   // 启用 / 停用
   if (parts[3] === 'toggle-status' && ctx.method === 'POST') {
     try {
-      const json: unknown = await ctx.request.json();
-      const isActive =
-        typeof (json as { isActive?: unknown }).isActive === 'boolean'
-          ? (json as { isActive: boolean }).isActive
-          : true;
+      const read = await readJsonBody(ctx);
+      if (!read.ok) return read.response;
+      const isActive = typeof read.json.isActive === 'boolean' ? read.json.isActive : true;
       const result = await subscriptionService.toggleSubscriptionStatus(id, isActive);
       if (result.success) await requestReschedule(ctx.env);
       return jsonResponse(result, result.success ? 200 : 400);
@@ -890,8 +925,9 @@ async function handleSubscriptionByIdApi(ctx: ApiContext): Promise<Response> {
 
   if (ctx.method === 'PUT') {
     try {
-      const json = await ctx.request.json();
-      const sub = await SubscriptionUpdateSchema.parseAsync(json);
+      const read = await readJsonBody(ctx);
+      if (!read.ok) return read.response;
+      const sub = await SubscriptionUpdateSchema.parseAsync(read.json);
       const result = await subscriptionService.updateSubscription(id, sub);
       if (result.success) await requestReschedule(ctx.env);
       return jsonResponse(result, result.success ? 200 : 400);

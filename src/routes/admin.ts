@@ -33,7 +33,7 @@ export async function handleAdminRequest(request: Request, env: Env): Promise<Re
     const html = isConfig
       ? renderConfigPage(timezone)
       : isCalendar
-        ? renderCalendarPage(timezone, config.calendarToken || '')
+        ? renderCalendarPage(timezone, config.calendarToken || '', config.baseCurrency || 'CNY')
         : renderAdminPageWithCurrency(timezone, {
             base: config.baseCurrency || 'CNY',
             rates: config.exchangeRates || {},

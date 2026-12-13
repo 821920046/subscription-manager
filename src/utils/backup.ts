@@ -2,7 +2,9 @@
  * 备份文件的校验与恢复计划
  *
  * KV 没有事务，导入无法做到真正原子。策略是：
- * 1) 先在内存里把整个备份校验完（any 在边界收窄为具体类型）；
+ * 1) 先在内存里把整个备份校验完（any 在边界收窄为具体类型）。字段清单见
+ *    parseSubscription；tests/utils/backup.test.ts 的往返测试会在 Subscription
+ *    新增字段而这里漏掉时直接失败（导入丢字段会让统计静默出错）；
  * 2) 校验通过后先写订阅条目，再写索引，最后写配置；
  *   即使中途失败，最坏情况是索引与条目暂时不一致，可用 reindex 自愈。
  * 3) 配置只恢复白名单键，绝不覆盖 JWT_SECRET / THIRD_PARTY_TOKEN /
@@ -42,6 +44,16 @@ export const RESTORABLE_CONFIG_KEYS = [
 
 const STRING_KEYS = new Set<string>(RESTORABLE_CONFIG_KEYS);
 
+/** ISO 4217 币种代码（与 SubscriptionSchema 的 currency 约束一致） */
+const CURRENCY_CODE = /^[A-Za-z]{3}$/;
+
+/** 存在即为合法日期的字符串字段；脏日期会让提醒窗口静默失效，所以非法即拒绝 */
+const DATE_FIELDS = ['startDate', 'cancelByDate', 'createdAt', 'updatedAt'] as const;
+
+function isValidDate(value: string): boolean {
+  return !Number.isNaN(new Date(value).getTime());
+}
+
 function AsString(value: unknown): string | null {
   return typeof value === 'string' ? value : null;
 }
@@ -50,8 +62,7 @@ function parseSubscription(value: unknown): Subscription | null {
   if (!isRecord(value)) return null;
   if (typeof value.id !== 'string' || !value.id) return null;
   if (typeof value.name !== 'string' || !value.name) return null;
-  if (typeof value.expiryDate !== 'string' || !value.expiryDate) return null;
-  if (Number.isNaN(new Date(value.expiryDate).getTime())) return null;
+  if (typeof value.expiryDate !== 'string' || !isValidDate(value.expiryDate)) return null;
 
   const sub: Subscription = {
     id: value.id,
@@ -65,7 +76,6 @@ function parseSubscription(value: unknown): Subscription | null {
     'country',
     'phone',
     'notes',
-    'cancelByDate',
     'weNotifyUserIds',
     'wechatBotKeys',
     'emailAddresses',
@@ -74,8 +84,20 @@ function parseSubscription(value: unknown): Subscription | null {
     const v = AsString(value[key]);
     if (v !== null) (sub as unknown as Record<string, unknown>)[key] = v;
   }
-  if (typeof value.startDate === 'string') sub.startDate = value.startDate;
-  if (typeof value.periodValue === 'number' && Number.isFinite(value.periodValue)) {
+  for (const key of DATE_FIELDS) {
+    const raw = value[key];
+    if (raw === undefined || raw === null) continue;
+    if (typeof raw !== 'string' || !isValidDate(raw)) return null;
+    (sub as unknown as Record<string, unknown>)[key] = raw;
+  }
+  if (typeof value.currency === 'string') {
+    if (!CURRENCY_CODE.test(value.currency)) return null;
+    sub.currency = value.currency;
+  }
+  // 周期值会被自动续期循环用来推进日期：0、负数或小数都会让循环推不动，
+  // 因此必须是正整数，否则整份备份拒绝。
+  if (typeof value.periodValue === 'number') {
+    if (!Number.isInteger(value.periodValue) || value.periodValue < 1) return null;
     sub.periodValue = value.periodValue;
   }
   if (value.periodUnit === 'day' || value.periodUnit === 'month' || value.periodUnit === 'year') {
