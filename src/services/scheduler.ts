@@ -66,12 +66,18 @@ export class ReminderScheduler implements DurableObject {
     const state = await this.readState();
     const scheduledSlot = state.nextSlot || undefined;
 
-    await runReminderCheck(this.env, {
-      slot: scheduledSlot,
-      logPrefix: '[alarm]',
-    });
-
-    await this.reschedule(now);
+    try {
+      await runReminderCheck(this.env, {
+        slot: scheduledSlot,
+        logPrefix: '[alarm]',
+      });
+    } catch (error) {
+      // 发送失败不能连带把下一次 alarm 也弄丢，否则提醒会永久停摆。
+      // runReminderCheck 会释放本次时刻的幂等标记，心跳/重排可以安全重试。
+      console.error('[alarm] 提醒执行失败，等待心跳重试:', error);
+    } finally {
+      await this.reschedule(now);
+    }
   }
 
   private async readState(): Promise<ScheduleState> {
@@ -117,9 +123,17 @@ export class ReminderScheduler implements DurableObject {
   private async heartbeat(): Promise<{ healed: boolean; ran: boolean; state: ScheduleState }> {
     const now = Date.now();
     const state = await this.readState();
+    // 必须检查 DO 里真正安装的 alarm，不能只看 state。
+    // 旧实现只比较 state.nextAt：alarm 丢失但 nextAt 仍在未来时会一直误判为健康，
+    // 心跳永远不重设，提醒就此静默停摆。
+    const installedAlarm = await this.state.storage.getAlarm();
 
     if (state.nextAt !== null && state.nextAt > now) {
-      // 下次 alarm 还在未来，无事可做
+      if (installedAlarm === null || Math.abs(installedAlarm - state.nextAt) > 1000) {
+        await this.state.storage.setAlarm(state.nextAt);
+        console.warn('[调度器] 检测到 alarm 丢失，已按 state 重设');
+        return { healed: true, ran: false, state };
+      }
       return { healed: false, ran: false, state };
     }
 
@@ -148,7 +162,11 @@ export class ReminderScheduler implements DurableObject {
     const now = Date.now();
     const state = await this.readState();
 
-    if (state.nextAt !== null && state.nextAt <= now && now - state.nextAt <= CONFIG.REMINDER.CATCHUP_MS) {
+    if (
+      state.nextAt !== null &&
+      state.nextAt <= now &&
+      now - state.nextAt <= CONFIG.REMINDER.CATCHUP_MS
+    ) {
       await runReminderCheck(this.env, { slot: state.nextSlot || undefined, logPrefix: '[重排]' });
     }
 

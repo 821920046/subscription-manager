@@ -7,7 +7,7 @@
  * 3. 优雅退化：DO 未绑定时 getSchedulerStub 返回 null，调用方静默跳过
  *
  * Durable Object 运行时本身不可在单测里实例化，这里用一个最小的 state 假实现，
- * 只保留 storage.get / put / setAlarm / deleteAlarm 四个被用到的能力。
+ * 保留 storage.get / put / getAlarm / setAlarm / deleteAlarm 五个被用到的能力。
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
@@ -57,6 +57,9 @@ function createFakeState() {
       },
       async put(key: string, value: unknown) {
         store.set(key, value);
+      },
+      async getAlarm() {
+        return alarmAt;
       },
       async deleteAlarm() {
         alarmAt = null;
@@ -209,6 +212,18 @@ describe('ReminderScheduler', () => {
 
       expect(state.getAlarm()).toBe(Date.parse('2026-01-03T00:00:00Z'));
     });
+
+    it('发送抛错时仍必须排下一次 alarm，否则提醒永久停摆', async () => {
+      const { scheduler, state } = makeScheduler(createMockKV({ 'reminder:times': '["08:00"]' }));
+      await call(scheduler, '/reschedule');
+      vi.setSystemTime(NEXT_0800);
+      mocks.runReminderCheck.mockRejectedValueOnce(new Error('notification failed'));
+
+      await expect(scheduler.alarm()).resolves.toBeUndefined();
+
+      // alarm() 吞掉发送异常但照常重排，下一次心跳/报警不会依赖人工介入
+      expect(state.getAlarm()).toBe(Date.parse('2026-01-03T00:00:00Z'));
+    });
   });
 
   describe('心跳自愈', () => {
@@ -221,6 +236,24 @@ describe('ReminderScheduler', () => {
       const body = (await res.json()) as { healed: boolean; ran: boolean };
 
       expect(body.healed).toBe(false);
+      expect(body.ran).toBe(false);
+      expect(mocks.runReminderCheck).not.toHaveBeenCalled();
+      expect(state.getAlarm()).toBe(NEXT_0800);
+    });
+
+    it('state 指向未来但 alarm 实际丢失时应重设，不能一直误判为健康', async () => {
+      const { scheduler, state } = makeScheduler(createMockKV({ 'reminder:times': '["08:00"]' }));
+      await call(scheduler, '/reschedule');
+      expect(state.getAlarm()).toBe(NEXT_0800);
+
+      // 模拟 alarm 从 DO 中丢失，而 state.nextAt 仍在未来
+      await state.storage.deleteAlarm();
+      mocks.runReminderCheck.mockClear();
+
+      const res = await call(scheduler, '/heartbeat');
+      const body = (await res.json()) as { healed: boolean; ran: boolean };
+
+      expect(body.healed).toBe(true);
       expect(body.ran).toBe(false);
       expect(mocks.runReminderCheck).not.toHaveBeenCalled();
       expect(state.getAlarm()).toBe(NEXT_0800);

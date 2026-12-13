@@ -185,6 +185,23 @@ describe('runReminderCheck', () => {
       expect(markerPut?.[2]).toEqual({ expirationTtl: expect.any(Number) });
     });
 
+    it('发送阶段抛错应释放标记，让同一时刻可以被心跳安全重试', async () => {
+      mocks.checkExpiringSubscriptions.mockResolvedValue({
+        notifications: [makeNotification(1, 2)],
+      });
+      mocks.sendNotificationToAllChannels.mockRejectedValueOnce(new Error('boom'));
+      const markerKey = 'reminder:sent:2026-01-02:08:00';
+
+      await expect(
+        runReminderCheck(env, { slots: ['08:00'], now: SH_0800 })
+      ).rejects.toThrow('boom');
+      expect(kv.store.has(markerKey)).toBe(false);
+
+      const retry = await runReminderCheck(env, { slots: ['08:00'], now: SH_0800 });
+      expect(retry.reason).toBe('sent');
+      expect(mocks.sendNotificationToAllChannels).toHaveBeenCalledTimes(2);
+    });
+
     it('不同日期的同一时刻应各自发送', async () => {
       mocks.checkExpiringSubscriptions.mockResolvedValue({
         notifications: [makeNotification(1, 2)],

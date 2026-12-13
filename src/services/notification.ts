@@ -1,7 +1,7 @@
-
 /* eslint-disable @typescript-eslint/no-unnecessary-type-assertion */
 import { Env, Subscription, Config, WeChatOfficialAccountConfig } from '../types';
 import { formatTimeInTimezone, formatTimezoneDisplay } from '../utils/date';
+import { getZonedParts } from '../utils/timezone';
 import { lunarCalendar } from '../utils/lunar';
 import { requestWithRetry } from '../utils/http';
 import { escapeHtml, escapeHtmlWithBreaks } from '../utils/html';
@@ -86,7 +86,10 @@ interface BarkPushRequestBody {
 }
 
 type WeChatBotMessage =
-  | { msgtype: 'text'; text: { content: string; mentioned_list?: string[]; mentioned_mobile_list?: string[] } }
+  | {
+      msgtype: 'text';
+      text: { content: string; mentioned_list?: string[]; mentioned_mobile_list?: string[] };
+    }
   | { msgtype: 'markdown'; markdown: { content: string } };
 
 type WebhookPayloadMode = 'auto' | 'compat' | 'custom';
@@ -141,14 +144,13 @@ export function buildSubscriptionView(sub: Subscription, config: Config): Subscr
   const typeText = getTypeText(sub);
   const periodText = formatPeriodText(sub);
 
-  const lunarExpiry =
-    config.showLunarGlobal === true
-      ? lunarCalendar.solar2lunar(
-          expiryDateObj.getFullYear(),
-          expiryDateObj.getMonth() + 1,
-          expiryDateObj.getDate()
-        )
-      : null;
+  // 农历日期必须按配置时区取，不能用 JS 运行时本地时区：
+  // 同一 UTC 时刻在 UTC+8 与 UTC-8 下分别是不同公历日，通知里的农历会差一天。
+  let lunarExpiry: ReturnType<typeof lunarCalendar.solar2lunar> = null;
+  if (config.showLunarGlobal === true) {
+    const zoned = getZonedParts(expiryDateObj, timezone);
+    lunarExpiry = lunarCalendar.solar2lunar(zoned.year, zoned.month, zoned.day);
+  }
 
   let statusEmoji = '📅';
   let statusText = `将在 ${sub.daysRemaining} 天后到期`;
@@ -191,7 +193,10 @@ export function buildSubscriptionView(sub: Subscription, config: Config): Subscr
 /**
  * 获取微信公众号 Access Token
  */
-async function getWeChatAccessToken(env: Env, config: WeChatOfficialAccountConfig): Promise<string | null> {
+async function getWeChatAccessToken(
+  env: Env,
+  config: WeChatOfficialAccountConfig
+): Promise<string | null> {
   const key = 'wx_oa_access_token';
   const cached = await env.SUBSCRIPTIONS_KV.get(key);
   if (cached) return cached;
@@ -290,7 +295,10 @@ export function formatWeChatMarkdownContent(subscriptions: Subscription[], confi
  * 格式化企微机器人精简通知内容（避免微信端截断）
  * 只保留：服务名、到期日期、状态，其他信息省略
  */
-export function formatWechatBotCompactContent(subscriptions: Subscription[], config: Config): string {
+export function formatWechatBotCompactContent(
+  subscriptions: Subscription[],
+  config: Config
+): string {
   const timezone = config.timezone || 'UTC';
   let content = '';
 
@@ -314,7 +322,10 @@ export function formatWechatBotCompactContent(subscriptions: Subscription[], con
 /**
  * 格式化 WeNotify Edge 结构化通知内容 (JSON)
  */
-export function formatWeNotifyStructuredContent(subscriptions: Subscription[], config: Config): string {
+export function formatWeNotifyStructuredContent(
+  subscriptions: Subscription[],
+  config: Config
+): string {
   const items = subscriptions.map((sub) => {
     const v = buildSubscriptionView(sub, config);
     return {
@@ -368,7 +379,10 @@ function splitTargets(value: string | undefined): string[] {
 /**
  * 分发 WeNotify 通知内容
  */
-export function distributeWeNotifyNotifications(subscriptions: Subscription[], config: Config): Map<string, Subscription[]> {
+export function distributeWeNotifyNotifications(
+  subscriptions: Subscription[],
+  config: Config
+): Map<string, Subscription[]> {
   const globalUserIds = splitTargets(config.wenotify?.userid);
   return distribute(subscriptions, (sub) => splitTargets(sub.weNotifyUserIds), globalUserIds);
 }
@@ -376,7 +390,10 @@ export function distributeWeNotifyNotifications(subscriptions: Subscription[], c
 /**
  * 分发企微机器人通知内容
  */
-export function distributeWechatBotNotifications(subscriptions: Subscription[], config: Config): Map<string, Subscription[]> {
+export function distributeWechatBotNotifications(
+  subscriptions: Subscription[],
+  config: Config
+): Map<string, Subscription[]> {
   const globalWebhooks = (config.wechatBot?.webhook || '')
     .split('|')
     .map((s) => s.trim())
@@ -404,7 +421,10 @@ export function distributeWechatBotNotifications(subscriptions: Subscription[], 
 /**
  * 分发邮件通知内容
  */
-export function distributeEmailNotifications(subscriptions: Subscription[], config: Config): Map<string, Subscription[]> {
+export function distributeEmailNotifications(
+  subscriptions: Subscription[],
+  config: Config
+): Map<string, Subscription[]> {
   const globalEmails = splitTargets(config.email?.toEmail);
   return distribute(subscriptions, (sub) => splitTargets(sub.emailAddresses), globalEmails);
 }
@@ -469,7 +489,8 @@ export async function sendNotificationToAllChannels(
   if (enabled('notifyx')) {
     tasks.push({
       channel: 'notifyx',
-      run: () => sendNotifyXNotification(title, `## ${title}\n\n${commonContent}`, `订阅提醒`, config),
+      run: () =>
+        sendNotifyXNotification(title, `## ${title}\n\n${commonContent}`, `订阅提醒`, config),
       successLog: '成功',
       failureLog: '失败',
     });
@@ -481,7 +502,10 @@ export async function sendNotificationToAllChannels(
       run: async () => {
         const sends: Promise<boolean>[] = [];
         if (hasSubs) {
-          for (const [userId, items] of distributeWeNotifyNotifications(subscriptions!, config).entries()) {
+          for (const [userId, items] of distributeWeNotifyNotifications(
+            subscriptions!,
+            config
+          ).entries()) {
             const userContent = formatWeNotifyStructuredContent(items, config);
             const target = userId === '' ? undefined : userId;
             sends.push(sendWeNotifyEdgeNotification(title, userContent, config, false, target));
@@ -506,7 +530,8 @@ export async function sendNotificationToAllChannels(
   if (enabled('wechatOfficialAccount')) {
     tasks.push({
       channel: 'wechatOfficialAccount',
-      run: () => sendWeChatOfficialAccountNotification(title, stripMarkdown(commonContent), config, env),
+      run: () =>
+        sendWeChatOfficialAccountNotification(title, stripMarkdown(commonContent), config, env),
       successLog: '成功',
       failureLog: '失败',
     });
@@ -536,13 +561,18 @@ export async function sendNotificationToAllChannels(
       run: async () => {
         const sends: Promise<boolean>[] = [];
         if (hasSubs) {
-          for (const [url, items] of distributeWechatBotNotifications(subscriptions!, config).entries()) {
+          for (const [url, items] of distributeWechatBotNotifications(
+            subscriptions!,
+            config
+          ).entries()) {
             // markdown 模式使用详细格式；纯文本也用详细格式，靠切片机制避免微信端截断
             const content =
               config.wechatBot?.msgType === 'markdown'
                 ? formatWeChatMarkdownContent(items, config)
                 : formatNotificationContent(items, config);
-            sends.push(sendWechatBotNotification(title, content, config, url === '' ? undefined : url));
+            sends.push(
+              sendWechatBotNotification(title, content, config, url === '' ? undefined : url)
+            );
           }
         } else {
           const globalWebhooks = (config.wechatBot?.webhook || '')
@@ -552,7 +582,9 @@ export async function sendNotificationToAllChannels(
           if (globalWebhooks.length === 0) globalWebhooks.push('');
           const content = stripMarkdown(commonContent).slice(0, 500);
           for (const url of globalWebhooks) {
-            sends.push(sendWechatBotNotification(title, content, config, url === '' ? undefined : url));
+            sends.push(
+              sendWechatBotNotification(title, content, config, url === '' ? undefined : url)
+            );
           }
         }
         return anySuccess(await Promise.allSettled(sends));
@@ -568,16 +600,23 @@ export async function sendNotificationToAllChannels(
       run: async () => {
         const sends: Promise<boolean>[] = [];
         if (hasSubs) {
-          for (const [email, items] of distributeEmailNotifications(subscriptions!, config).entries()) {
+          for (const [email, items] of distributeEmailNotifications(
+            subscriptions!,
+            config
+          ).entries()) {
             const content = formatNotificationContent(items, config);
-            sends.push(sendEmailNotification(title, content, config, email === '' ? undefined : email));
+            sends.push(
+              sendEmailNotification(title, content, config, email === '' ? undefined : email)
+            );
           }
         } else {
           const globalEmails = splitTargets(config.email?.toEmail);
           if (globalEmails.length === 0) globalEmails.push('');
           const content = stripMarkdown(commonContent);
           for (const email of globalEmails) {
-            sends.push(sendEmailNotification(title, content, config, email === '' ? undefined : email));
+            sends.push(
+              sendEmailNotification(title, content, config, email === '' ? undefined : email)
+            );
           }
         }
         return anySuccess(await Promise.allSettled(sends));
@@ -600,7 +639,9 @@ export async function sendNotificationToAllChannels(
   const results = tasks.map((task, index) => {
     const outcome = settled[index];
     const success = outcome.status === 'fulfilled' && outcome.value === true;
-    console.log(`${logPrefix} 发送${CHANNEL_LABELS[task.channel] || task.channel}通知 ${success ? task.successLog : task.failureLog}`);
+    console.log(
+      `${logPrefix} 发送${CHANNEL_LABELS[task.channel] || task.channel}通知 ${success ? task.successLog : task.failureLog}`
+    );
     return { channel: task.channel, success };
   });
 
@@ -619,7 +660,11 @@ export async function sendNotificationToAllChannels(
       const idxRaw = await env.SUBSCRIPTIONS_KV.get('reminder_failure_index');
       let idx: FailureLogIndex[] = [];
       if (idxRaw) {
-        try { idx = JSON.parse(idxRaw) || []; } catch { /* 索引损坏则重建 */ }
+        try {
+          idx = JSON.parse(idxRaw) || [];
+        } catch {
+          /* 索引损坏则重建 */
+        }
       }
       idx.push({ key, id });
       idx = idx.slice(-100);
@@ -628,12 +673,17 @@ export async function sendNotificationToAllChannels(
       console.error(`${logPrefix} 写入提醒失败日志到KV失败:`, e);
     }
     // try to alert admin using a primary available channel
-    const summary = `提醒发送失败渠道: ${failures.map(f => f.channel).join(', ')}`;
+    const summary = `提醒发送失败渠道: ${failures.map((f) => f.channel).join(', ')}`;
     const alertTitle = '提醒发送失败';
     const alertContent = `${summary}\n任务标题: ${title}\n时间: ${new Date().toLocaleString()}`;
     try {
       if (config.enabledNotifiers.includes('notifyx')) {
-        await sendNotifyXNotification(alertTitle, `## ${alertTitle}\n\n${alertContent}`, '系统警报', config);
+        await sendNotifyXNotification(
+          alertTitle,
+          `## ${alertTitle}\n\n${alertContent}`,
+          '系统警报',
+          config
+        );
       } else if (config.enabledNotifiers.includes('wenotify')) {
         await sendWeNotifyEdgeNotification(alertTitle, alertContent, config);
       } else if (config.enabledNotifiers.includes('telegram')) {
@@ -676,15 +726,20 @@ export async function sendTelegramNotification(message: string, config: Config):
     }
 
     const url = 'https://api.telegram.org/bot' + config.telegram.botToken + '/sendMessage';
-    const response = await requestWithRetry(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        chat_id: config.telegram.chatId,
-        text: message,
-        parse_mode: 'Markdown'
-      })
-    }, 2, 8000);
+    const response = await requestWithRetry(
+      url,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: config.telegram.chatId,
+          text: message,
+          parse_mode: 'Markdown',
+        }),
+      },
+      2,
+      8000
+    );
 
     const result = (await response.json()) as TelegramSendMessageResponse;
     return result.ok;
@@ -695,7 +750,12 @@ export async function sendTelegramNotification(message: string, config: Config):
 }
 
 // NotifyX
-export async function sendNotifyXNotification(title: string, content: string, description: string, config: Config): Promise<boolean> {
+export async function sendNotifyXNotification(
+  title: string,
+  content: string,
+  description: string,
+  config: Config
+): Promise<boolean> {
   try {
     if (!config.notifyx?.apiKey) {
       console.error('[NotifyX] 通知未配置，缺少API Key');
@@ -703,15 +763,20 @@ export async function sendNotifyXNotification(title: string, content: string, de
     }
 
     const url = 'https://www.notifyx.cn/api/v1/send/' + config.notifyx.apiKey;
-    const response = await requestWithRetry(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        title: title,
-        content: content,
-        description: description || ''
-      })
-    }, 2, 8000);
+    const response = await requestWithRetry(
+      url,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: title,
+          content: content,
+          description: description || '',
+        }),
+      },
+      2,
+      8000
+    );
 
     const result = (await response.json()) as NotifyXApiResponse;
     return result.status === 'queued';
@@ -722,7 +787,13 @@ export async function sendNotifyXNotification(title: string, content: string, de
 }
 
 // WeNotify Edge
-export async function sendWeNotifyEdgeNotification(title: string, content: string, config: Config, throwOnError = false, targetUserId?: string): Promise<boolean> {
+export async function sendWeNotifyEdgeNotification(
+  title: string,
+  content: string,
+  config: Config,
+  throwOnError = false,
+  targetUserId?: string
+): Promise<boolean> {
   try {
     if (!config.wenotify?.url || !config.wenotify?.token) {
       const msg = '[WeNotify Edge] 通知未配置，缺少服务地址或Token';
@@ -735,13 +806,14 @@ export async function sendWeNotifyEdgeNotification(title: string, content: strin
     const tokenStr = config.wenotify.token.trim();
     const path = (config.wenotify.path || '/wxsend').trim();
     const joined = base + (path.startsWith('/') ? '' : '/') + path;
-    const addToken = (u: string) => u + (u.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(tokenStr);
+    const addToken = (u: string) =>
+      u + (u.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(tokenStr);
     const primaryUrl = addToken(joined);
 
     const body: WeNotifyEdgeRequestBody = {
       title: title,
       content: content,
-      token: tokenStr
+      token: tokenStr,
     };
 
     // 优先使用传入的目标用户，否则使用配置的用户
@@ -752,14 +824,19 @@ export async function sendWeNotifyEdgeNotification(title: string, content: strin
     if (config.wenotify.templateId) {
       body.template_id = config.wenotify.templateId;
     }
-    const response = await requestWithRetry(primaryUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': tokenStr
+    const response = await requestWithRetry(
+      primaryUrl,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: tokenStr,
+        },
+        body: JSON.stringify(body),
       },
-      body: JSON.stringify(body)
-    }, 2, 8000);
+      2,
+      8000
+    );
 
     if (!response.ok) {
       const firstText = await response.text();
@@ -776,7 +853,11 @@ export async function sendWeNotifyEdgeNotification(title: string, content: strin
 }
 
 // Bark
-export async function sendBarkNotification(title: string, content: string, config: Config): Promise<boolean> {
+export async function sendBarkNotification(
+  title: string,
+  content: string,
+  config: Config
+): Promise<boolean> {
   try {
     if (!config.bark?.deviceKey) {
       console.error('[Bark] 通知未配置，缺少设备Key');
@@ -788,20 +869,25 @@ export async function sendBarkNotification(title: string, content: string, confi
     const payload: BarkPushRequestBody = {
       title: title,
       body: content,
-      device_key: config.bark.deviceKey
+      device_key: config.bark.deviceKey,
     };
 
     if (config.bark.isArchive === 'true') {
       payload.isArchive = 1;
     }
 
-    const response = await requestWithRetry(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json; charset=utf-8'
+    const response = await requestWithRetry(
+      url,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+        },
+        body: JSON.stringify(payload),
       },
-      body: JSON.stringify(payload)
-    }, 2, 8000);
+      2,
+      8000
+    );
 
     const result = (await response.json()) as BarkApiResponse;
     return result.code === 200;
@@ -812,7 +898,12 @@ export async function sendBarkNotification(title: string, content: string, confi
 }
 
 // Email
-export async function sendEmailNotification(title: string, content: string, config: Config, recipientEmail?: string): Promise<boolean> {
+export async function sendEmailNotification(
+  title: string,
+  content: string,
+  config: Config,
+  recipientEmail?: string
+): Promise<boolean> {
   try {
     const finalToEmail = recipientEmail || config.email?.toEmail;
     if (!config.email?.resendApiKey || !config.email?.fromEmail || !finalToEmail) {
@@ -858,24 +949,31 @@ export async function sendEmailNotification(title: string, content: string, conf
 </body>
 </html>`;
 
-    const fromEmail = config.email.fromEmail.includes('<') ?
-      config.email.fromEmail :
-      (config.email.fromEmail ? `Notification <${config.email.fromEmail}>` : '');
+    const fromEmail = config.email.fromEmail.includes('<')
+      ? config.email.fromEmail
+      : config.email.fromEmail
+        ? `Notification <${config.email.fromEmail}>`
+        : '';
 
-    const response = await requestWithRetry('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${config.email.resendApiKey}`,
-        'Content-Type': 'application/json'
+    const response = await requestWithRetry(
+      'https://api.resend.com/emails',
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${config.email.resendApiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from: fromEmail,
+          to: finalToEmail,
+          subject: title,
+          html: htmlContent,
+          text: content,
+        }),
       },
-      body: JSON.stringify({
-        from: fromEmail,
-        to: finalToEmail,
-        subject: title,
-        html: htmlContent,
-        text: content
-      })
-    }, 1, 10000);
+      1,
+      10000
+    );
 
     const result = (await response.json()) as ResendEmailResponse;
     return response.ok && !!result.id;
@@ -912,7 +1010,12 @@ function buildLegacyWebhookBody(title: string, content: string): string {
   });
 }
 
-function renderWebhookTemplate(template: unknown, title: string, content: string, timestamp: string): string {
+function renderWebhookTemplate(
+  template: unknown,
+  title: string,
+  content: string,
+  timestamp: string
+): string {
   return JSON.stringify(template)
     .replace(/{{title}}/g, title)
     .replace(/{{content}}/g, content)
@@ -942,7 +1045,11 @@ function hasWechatOnlyMessageType(template: unknown): boolean {
   return typeof msgType === 'string' && msgType !== 'text';
 }
 
-export async function sendWebhookNotification(title: string, content: string, config: Config): Promise<boolean> {
+export async function sendWebhookNotification(
+  title: string,
+  content: string,
+  config: Config
+): Promise<boolean> {
   try {
     if (!config.webhook?.url) {
       console.error('[企业微信应用通知] 未配置 Webhook URL');
@@ -950,13 +1057,16 @@ export async function sendWebhookNotification(title: string, content: string, co
     }
 
     const method = config.webhook.method || 'POST';
-    const headers = config.webhook.headers ? JSON.parse(config.webhook.headers) : { 'Content-Type': 'application/json' };
+    const headers = config.webhook.headers
+      ? JSON.parse(config.webhook.headers)
+      : { 'Content-Type': 'application/json' };
     const template = config.webhook.template ? JSON.parse(config.webhook.template) : null;
     const payloadMode = getWebhookPayloadMode(config);
     const timestamp = new Date().toISOString();
     const shouldUseCompatiblePayload =
       payloadMode === 'compat' ||
-      (payloadMode === 'auto' && (isKnownWechatAppWebhook(config.webhook.url) || hasWechatOnlyMessageType(template)));
+      (payloadMode === 'auto' &&
+        (isKnownWechatAppWebhook(config.webhook.url) || hasWechatOnlyMessageType(template)));
 
     let success = true;
     const chunks = chunkMessage(content, 1000); // 长文本将被拆分为多条，避免微信客户端报错
@@ -974,11 +1084,16 @@ export async function sendWebhookNotification(title: string, content: string, co
         body = buildLegacyWebhookBody(chunkTitle, chunkContent);
       }
 
-      const response = await requestWithRetry(config.webhook.url, {
-        method: method,
-        headers: headers,
-        body: method !== 'GET' ? body : undefined
-      }, 2, 8000);
+      const response = await requestWithRetry(
+        config.webhook.url,
+        {
+          method: method,
+          headers: headers,
+          body: method !== 'GET' ? body : undefined,
+        },
+        2,
+        8000
+      );
 
       if (!response.ok) {
         success = false;
@@ -994,7 +1109,12 @@ export async function sendWebhookNotification(title: string, content: string, co
 }
 
 // 企业微信机器人
-export async function sendWechatBotNotification(title: string, content: string, config: Config, webhookUrl?: string): Promise<boolean> {
+export async function sendWechatBotNotification(
+  title: string,
+  content: string,
+  config: Config,
+  webhookUrl?: string
+): Promise<boolean> {
   try {
     const finalWebhook = webhookUrl || config.wechatBot?.webhook;
     if (!finalWebhook) {
@@ -1016,16 +1136,16 @@ export async function sendWechatBotNotification(title: string, content: string, 
         messageData = {
           msgtype: 'markdown',
           markdown: {
-            content: markdownContent
-          }
+            content: markdownContent,
+          },
         };
       } else {
         const textContent = `${chunkTitle}\n\n${chunkContent}`;
         messageData = {
           msgtype: 'text',
           text: {
-            content: textContent
-          }
+            content: textContent,
+          },
         };
       }
 
@@ -1034,7 +1154,10 @@ export async function sendWechatBotNotification(title: string, content: string, 
           messageData.text.mentioned_list = ['@all'];
         }
       } else if (config.wechatBot?.atMobiles) {
-        const mobiles = config.wechatBot.atMobiles.split(',').map((m: string) => m.trim()).filter((m: string) => m);
+        const mobiles = config.wechatBot.atMobiles
+          .split(',')
+          .map((m: string) => m.trim())
+          .filter((m: string) => m);
         if (mobiles.length > 0) {
           if (msgType === 'text' && messageData.msgtype === 'text') {
             messageData.text.mentioned_mobile_list = mobiles;
@@ -1042,13 +1165,18 @@ export async function sendWechatBotNotification(title: string, content: string, 
         }
       }
 
-      const response = await requestWithRetry(finalWebhook, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
+      const response = await requestWithRetry(
+        finalWebhook,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(messageData),
         },
-        body: JSON.stringify(messageData)
-      }, 2, 8000);
+        2,
+        8000
+      );
 
       const responseText = await response.text();
       if (response.ok) {
@@ -1073,7 +1201,12 @@ export async function sendWechatBotNotification(title: string, content: string, 
 }
 
 // 微信公众号（服务号）通知
-export async function sendWeChatOfficialAccountNotification(title: string, content: string, config: Config, env: Env | null): Promise<boolean> {
+export async function sendWeChatOfficialAccountNotification(
+  title: string,
+  content: string,
+  config: Config,
+  env: Env | null
+): Promise<boolean> {
   try {
     if (!env) {
       console.error('[WeChat Official Account] 缺少 Env 环境，无法使用 KV 缓存 Token');
@@ -1088,7 +1221,10 @@ export async function sendWeChatOfficialAccountNotification(title: string, conte
     const token = await getWeChatAccessToken(env, oaConfig);
     if (!token) return false;
 
-    const userIds = oaConfig.userIds.split('|').map(id => id.trim()).filter(id => id);
+    const userIds = oaConfig.userIds
+      .split('|')
+      .map((id) => id.trim())
+      .filter((id) => id);
     let successCount = 0;
 
     for (const userId of userIds) {
@@ -1100,19 +1236,24 @@ export async function sendWeChatOfficialAccountNotification(title: string, conte
         thing01: { value: title.substring(0, 20) }, // 标题，截断到20字
         time01: { value: new Date().toISOString().split('T')[0] }, // 当前日期
         number01: { value: '1' }, // 这里的语义不太明确，暂时填1或者由外部传入
-        thing02: { value: content.substring(0, 20) + (content.length > 20 ? '...' : '') } // 内容，截断
+        thing02: { value: content.substring(0, 20) + (content.length > 20 ? '...' : '') }, // 内容，截断
       };
 
       // 尝试发送
-      const resp = await requestWithRetry(`https://api.weixin.qq.com/cgi-bin/message/template/send?access_token=${token}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          touser: userId,
-          template_id: oaConfig.templateId,
-          data: payloadData
-        })
-      }, 2, 5000);
+      const resp = await requestWithRetry(
+        `https://api.weixin.qq.com/cgi-bin/message/template/send?access_token=${token}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            touser: userId,
+            template_id: oaConfig.templateId,
+            data: payloadData,
+          }),
+        },
+        2,
+        5000
+      );
 
       if (resp.ok) {
         const resJson = (await resp.json()) as WeChatTemplateMessageResponse;

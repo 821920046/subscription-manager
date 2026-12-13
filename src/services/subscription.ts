@@ -2,7 +2,7 @@ import { Subscription, Env } from '../types';
 import { lunarBiz, lunarCalendar, LUNAR_MAX_YEAR } from '../utils/lunar';
 import { getConfig } from '../utils/config';
 import { getCurrentTimeInTimezone, createDayDiffer } from '../utils/date';
-import { getZonedParts } from '../utils/timezone';
+import { getZonedParts, zonedToUtc } from '../utils/timezone';
 import { collectSlots, readSlots, writeSlots } from '../utils/reminderTimes';
 import { CONFIG } from '../config/constants';
 
@@ -35,18 +35,21 @@ function calculateNextExpiryDate(
       const nextLunar = lunarBiz.addLunarPeriod(lunarData, periodValue, periodUnit);
       const solar = lunarBiz.lunar2solar(nextLunar);
       if (!solar) break;
-      nextExpiry = new Date(solar.year, solar.month - 1, solar.day);
+      // 显式用 UTC 构造：new Date(y, m, d) 依赖运行时本地时区，
+      // 在非 UTC 环境（本地测试、Node 脚本）会整体偏移一天。
+      nextExpiry = new Date(Date.UTC(solar.year, solar.month - 1, solar.day));
       // Update lunarData for next iteration
       lunarData = { ...nextLunar, yearStr: '', monthStr: '', dayStr: '', fullStr: '' };
     }
   } else {
     while (nextExpiry < targetDate) {
+      // 同上：日期推进一律走 UTC 方法，保证与存储格式（UTC 午夜）一致
       if (periodUnit === 'day') {
-        nextExpiry.setDate(nextExpiry.getDate() + periodValue);
+        nextExpiry.setUTCDate(nextExpiry.getUTCDate() + periodValue);
       } else if (periodUnit === 'month') {
-        nextExpiry.setMonth(nextExpiry.getMonth() + periodValue);
+        nextExpiry.setUTCMonth(nextExpiry.getUTCMonth() + periodValue);
       } else if (periodUnit === 'year') {
-        nextExpiry.setFullYear(nextExpiry.getFullYear() + periodValue);
+        nextExpiry.setUTCFullYear(nextExpiry.getUTCFullYear() + periodValue);
       }
     }
   }
@@ -54,7 +57,7 @@ function calculateNextExpiryDate(
 }
 
 export class SubscriptionService {
-  constructor(private env: Env) { }
+  constructor(private env: Env) {}
 
   /**
    * 获取所有订阅。
@@ -207,7 +210,9 @@ export class SubscriptionService {
     }));
   }
 
-  async createSubscription(subscription: Partial<Subscription>): Promise<{ success: boolean; message?: string; subscription?: Subscription }> {
+  async createSubscription(
+    subscription: Partial<Subscription>
+  ): Promise<{ success: boolean; message?: string; subscription?: Subscription }> {
     try {
       const config = await getConfig(this.env);
       const timezone = config.timezone || 'UTC';
@@ -221,11 +226,9 @@ export class SubscriptionService {
       const useLunar = !!subscription.useLunar;
 
       if (useLunar) {
-        const lunar = lunarCalendar.solar2lunar(
-          expiryDate.getFullYear(),
-          expiryDate.getMonth() + 1,
-          expiryDate.getDate()
-        );
+        // 与提醒/列表保持同一口径：按配置时区取日历日，而不是运行时本地时区
+        const zoned = getZonedParts(expiryDate, timezone);
+        const lunar = lunarCalendar.solar2lunar(zoned.year, zoned.month, zoned.day);
         if (!lunar) {
           return { success: false, message: `农历日期超出支持范围（1900-${LUNAR_MAX_YEAR}年）` };
         }
@@ -244,7 +247,10 @@ export class SubscriptionService {
       }
 
       const newSubscription: Subscription = {
-        id: (typeof crypto !== 'undefined' && 'randomUUID' in crypto) ? crypto.randomUUID() : Date.now().toString(),
+        id:
+          typeof crypto !== 'undefined' && 'randomUUID' in crypto
+            ? crypto.randomUUID()
+            : Date.now().toString(),
         name: subscription.name,
         customType: subscription.customType || '',
         country: subscription.country || '',
@@ -255,18 +261,23 @@ export class SubscriptionService {
         periodUnit: subscription.periodUnit || 'month',
         price: subscription.price !== undefined ? Number(subscription.price) : undefined,
         reminderDays: subscription.reminderDays !== undefined ? subscription.reminderDays : 7,
-        dailyReminderTimes: Array.isArray(subscription.dailyReminderTimes) ? subscription.dailyReminderTimes : undefined,
+        dailyReminderTimes: Array.isArray(subscription.dailyReminderTimes)
+          ? subscription.dailyReminderTimes
+          : undefined,
         notes: subscription.notes || '',
         isActive: subscription.isActive !== false,
         autoRenew: subscription.autoRenew !== false,
         useLunar: useLunar,
         createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString()
+        updatedAt: new Date().toISOString(),
       };
 
       // 写入订阅键并更新索引（读取热路径依赖索引，从而避免每次 list）
       const ids = await this.getOrRebuildIndexIds();
-      await this.env.SUBSCRIPTIONS_KV.put('subscription:' + newSubscription.id, JSON.stringify(newSubscription));
+      await this.env.SUBSCRIPTIONS_KV.put(
+        'subscription:' + newSubscription.id,
+        JSON.stringify(newSubscription)
+      );
       if (!ids.includes(newSubscription.id)) {
         ids.push(newSubscription.id);
         await this.env.SUBSCRIPTIONS_KV.put('subscriptions:index', JSON.stringify(ids));
@@ -274,13 +285,16 @@ export class SubscriptionService {
       await this.syncReminderSlots();
       return { success: true, subscription: newSubscription };
     } catch (error: unknown) {
-      console.error("创建订阅异常：", error);
+      console.error('创建订阅异常：', error);
       const errorMessage = error instanceof Error ? error.message : '未知错误';
       return { success: false, message: errorMessage };
     }
   }
 
-  async updateSubscription(id: string, subscription: Partial<Subscription>): Promise<{ success: boolean; message?: string; subscription?: Subscription }> {
+  async updateSubscription(
+    id: string,
+    subscription: Partial<Subscription>
+  ): Promise<{ success: boolean; message?: string; subscription?: Subscription }> {
     try {
       const current = await this.getSubscription(id);
       if (!current) {
@@ -298,11 +312,9 @@ export class SubscriptionService {
 
       const useLunar = !!subscription.useLunar;
       if (useLunar) {
-        const lunar = lunarCalendar.solar2lunar(
-          expiryDate.getFullYear(),
-          expiryDate.getMonth() + 1,
-          expiryDate.getDate()
-        );
+        // 与提醒/列表保持同一口径：按配置时区取日历日，而不是运行时本地时区
+        const zoned = getZonedParts(expiryDate, timezone);
+        const lunar = lunarCalendar.solar2lunar(zoned.year, zoned.month, zoned.day);
         if (!lunar) return { success: false, message: '农历日期超出支持范围' };
       }
 
@@ -329,13 +341,19 @@ export class SubscriptionService {
         periodValue: subscription.periodValue || current.periodValue || 1,
         periodUnit: subscription.periodUnit || current.periodUnit || 'month',
         price: subscription.price !== undefined ? Number(subscription.price) : current.price,
-        reminderDays: subscription.reminderDays !== undefined ? subscription.reminderDays : current.reminderDays,
-        dailyReminderTimes: Array.isArray(subscription.dailyReminderTimes) ? subscription.dailyReminderTimes : current.dailyReminderTimes,
+        reminderDays:
+          subscription.reminderDays !== undefined
+            ? subscription.reminderDays
+            : current.reminderDays,
+        dailyReminderTimes: Array.isArray(subscription.dailyReminderTimes)
+          ? subscription.dailyReminderTimes
+          : current.dailyReminderTimes,
         notes: subscription.notes || '',
         isActive: subscription.isActive !== undefined ? subscription.isActive : current.isActive,
-        autoRenew: subscription.autoRenew !== undefined ? subscription.autoRenew : current.autoRenew,
+        autoRenew:
+          subscription.autoRenew !== undefined ? subscription.autoRenew : current.autoRenew,
         useLunar: useLunar,
-        updatedAt: new Date().toISOString()
+        updatedAt: new Date().toISOString(),
       };
 
       await this.env.SUBSCRIPTIONS_KV.put('subscription:' + id, JSON.stringify(updated));
@@ -364,14 +382,17 @@ export class SubscriptionService {
     }
   }
 
-  async toggleSubscriptionStatus(id: string, isActive: boolean): Promise<{ success: boolean; message?: string; subscription?: Subscription }> {
+  async toggleSubscriptionStatus(
+    id: string,
+    isActive: boolean
+  ): Promise<{ success: boolean; message?: string; subscription?: Subscription }> {
     try {
       const current = await this.getSubscription(id);
       if (!current) return { success: false, message: '订阅不存在' };
       const updated: Subscription = {
         ...current,
         isActive: isActive,
-        updatedAt: new Date().toISOString()
+        updatedAt: new Date().toISOString(),
       };
       await this.env.SUBSCRIPTIONS_KV.put('subscription:' + id, JSON.stringify(updated));
       await this.syncReminderSlots();
@@ -381,15 +402,19 @@ export class SubscriptionService {
     }
   }
 
-  async checkExpiringSubscriptions(): Promise<{ notifications: { subscription: Subscription; daysUntil: number }[] }> {
+  async checkExpiringSubscriptions(): Promise<{
+    notifications: { subscription: Subscription; daysUntil: number }[];
+  }> {
     const subscriptions = await this.getAllSubscriptions();
     const config = await getConfig(this.env);
     const timezone = config.timezone || 'UTC';
     const currentTime = getCurrentTimeInTimezone(timezone);
 
-    // 续期基准取"配置时区的当天零点"，与提醒判定保持同一套日历口径
-    const today = new Date(currentTime);
-    today.setHours(0, 0, 0, 0);
+    // 续期基准取"配置时区的当天零点"，与提醒判定保持同一套日历口径。
+    // 旧实现用 setHours(0,0,0,0)，那是运行时本地时区（Workers 即 UTC）的零点，
+    // 对 Asia/Shanghai 相当于 08:00、对美洲时区则是前一天，续期会多推或少推一个周期。
+    const zonedNow = getZonedParts(currentTime, timezone);
+    const today = new Date(zonedToUtc(zonedNow.year, zonedNow.month, zonedNow.day, 0, 0, timezone));
 
     // base 只换算一次：定时提醒对每条订阅都要算日期差，重复构造 Intl 会把 CPU 撑爆
     const dayDiff = createDayDiffer(currentTime, timezone);
@@ -443,5 +468,4 @@ export class SubscriptionService {
 
     return { notifications };
   }
-
 }

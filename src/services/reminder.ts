@@ -67,9 +67,7 @@ export async function runReminderCheck(
   const timezone = config.timezone || 'UTC';
   const service = new SubscriptionService(env);
 
-  const slots = options.slots
-    ? normalizeSlots(options.slots)
-    : await service.getReminderSlots();
+  const slots = options.slots ? normalizeSlots(options.slots) : await service.getReminderSlots();
 
   // 命中窗口内到点的时刻（含 alarm 迟到的情况）
   const windowMs = options.windowMs ?? CONFIG.REMINDER.CATCHUP_MS;
@@ -89,12 +87,12 @@ export async function runReminderCheck(
     return { ran: false, reason: 'not-a-reminder-time', dueSlots: [], matched: 0, sent: false };
   }
 
-  const pending: string[] = [];
+  const claims: Array<{ dateKey: string; slot: string }> = [];
   for (const item of due) {
     const dateKey = zonedDateKey(timezone, item.at);
-    if (await claimSlot(env, dateKey, item.slot)) pending.push(item.slot);
+    if (await claimSlot(env, dateKey, item.slot)) claims.push({ dateKey, slot: item.slot });
   }
-  if (pending.length === 0) {
+  if (claims.length === 0) {
     return {
       ran: true,
       reason: 'already-sent',
@@ -104,47 +102,58 @@ export async function runReminderCheck(
     };
   }
 
-  const { notifications } = await service.checkExpiringSubscriptions();
-  const fallbackSlots = globalSlots(config);
+  const pending = claims.map((c) => c.slot);
+  try {
+    const { notifications } = await service.checkExpiringSubscriptions();
+    const fallbackSlots = globalSlots(config);
 
-  // 每个订阅用自己的时段（未配置则用全局），再与本次待发时刻求交集
-  const filtered = notifications.filter((n) => {
-    const own = normalizeSlots(n.subscription.dailyReminderTimes || []);
-    const effective = own.length > 0 ? own : fallbackSlots;
-    return effective.some((slot) => pending.includes(slot));
-  });
+    // 每个订阅用自己的时段（未配置则用全局），再与本次待发时刻求交集
+    const filtered = notifications.filter((n) => {
+      const own = normalizeSlots(n.subscription.dailyReminderTimes || []);
+      const effective = own.length > 0 ? own : fallbackSlots;
+      return effective.some((slot) => pending.includes(slot));
+    });
 
-  if (filtered.length === 0) {
+    if (filtered.length === 0) {
+      return {
+        ran: true,
+        reason: 'no-expiring-subscription',
+        dueSlots: pending,
+        matched: 0,
+        sent: false,
+      };
+    }
+
+    filtered.sort((a, b) => a.daysUntil - b.daysUntil);
+    const subscriptions: Subscription[] = filtered.map((n) => ({
+      ...n.subscription,
+      daysRemaining: n.daysUntil,
+    }));
+
+    const content = formatNotificationContent(subscriptions, config);
+    await sendNotificationToAllChannels(
+      '订阅到期提醒',
+      content,
+      config,
+      env,
+      `${logPrefix}[${pending.join(',')}]`,
+      subscriptions
+    );
+
     return {
       ran: true,
-      reason: 'no-expiring-subscription',
+      reason: 'sent',
       dueSlots: pending,
-      matched: 0,
-      sent: false,
+      matched: subscriptions.length,
+      sent: true,
     };
+  } catch (error) {
+    // 旧实现先写幂等标记再干活：中途任何 KV/网络异常都会让这一班提醒永久漏发。
+    // 失败时释放本次占有的标记，让下一次心跳在同一窗口内安全重试。
+    const kv = env.SUBSCRIPTIONS_KV;
+    if (kv) {
+      await Promise.allSettled(claims.map((c) => kv.delete(sentMarkerKey(c.dateKey, c.slot))));
+    }
+    throw error;
   }
-
-  filtered.sort((a, b) => a.daysUntil - b.daysUntil);
-  const subscriptions: Subscription[] = filtered.map((n) => ({
-    ...n.subscription,
-    daysRemaining: n.daysUntil,
-  }));
-
-  const content = formatNotificationContent(subscriptions, config);
-  await sendNotificationToAllChannels(
-    '订阅到期提醒',
-    content,
-    config,
-    env,
-    `${logPrefix}[${pending.join(',')}]`,
-    subscriptions
-  );
-
-  return {
-    ran: true,
-    reason: 'sent',
-    dueSlots: pending,
-    matched: subscriptions.length,
-    sent: true,
-  };
 }

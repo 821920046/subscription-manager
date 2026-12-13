@@ -93,6 +93,62 @@ describe('API routes', () => {
     expect(res.status).toBe(403);
   });
 
+  it('/api/dev/reset-login 已移除，伪造 localhost Host 也无法重置管理员密码', async () => {
+    const kv = createMockKV();
+    const res = await handleApiRequest(
+      new Request('http://localhost/api/dev/reset-login', { method: 'POST' }),
+      { SUBSCRIPTIONS_KV: kv } as never
+    );
+
+    // 路由不存在 → 落到认证门禁。getConfig 会写入随机密钥，
+    // 关键是旧端点会写入的 admin/password 凭据绝不能出现。
+    expect(res.status).toBe(401);
+    const raw = await kv.get('config');
+    const config = JSON.parse(raw!) as Record<string, unknown>;
+    expect(config.ADMIN_USERNAME).toBeUndefined();
+    expect(config.ADMIN_PASSWORD).toBeUndefined();
+  });
+
+  it('未认证的 /api/logout 不得让全站 token 失效', async () => {
+    const kv = createMockKV();
+    await kv.put(
+      'config',
+      JSON.stringify({ ADMIN_USERNAME: 'admin', JWT_SECRET: JWT, TOKEN_VALID_FROM: 0 })
+    );
+
+    const res = await handleApiRequest(
+      new Request('https://example.com/api/logout', { method: 'POST' }),
+      { SUBSCRIPTIONS_KV: kv } as never
+    );
+
+    expect(res.status).toBe(302);
+    const config = JSON.parse((await kv.get('config'))!) as { TOKEN_VALID_FROM: number };
+    expect(config.TOKEN_VALID_FROM).toBe(0);
+  });
+
+  it('已登录且同源的 /api/logout 才会吸销旧 token', async () => {
+    const kv = createMockKV();
+    await kv.put(
+      'config',
+      JSON.stringify({ ADMIN_USERNAME: 'admin', JWT_SECRET: JWT, TOKEN_VALID_FROM: 0 })
+    );
+    const token = await generateJWT('admin', JWT);
+    const res = await handleApiRequest(
+      new Request('https://example.com/api/logout', {
+        method: 'POST',
+        headers: {
+          Cookie: `token=${token}`,
+          Origin: 'https://example.com',
+        },
+      }),
+      { SUBSCRIPTIONS_KV: kv } as never
+    );
+
+    expect(res.status).toBe(302);
+    const config = JSON.parse((await kv.get('config'))!) as { TOKEN_VALID_FROM: number };
+    expect(config.TOKEN_VALID_FROM).toBeGreaterThan(0);
+  });
+
   it('GET /api/export 下载备份 JSON', async () => {
     const kv = createMockKV();
     await kv.put('config', JSON.stringify({ ADMIN_USERNAME: 'admin', JWT_SECRET: JWT, TOKEN_VALID_FROM: 0 }));

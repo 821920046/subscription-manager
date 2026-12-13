@@ -41,10 +41,10 @@ export default {
 
     // security.txt
     if (url.pathname === '/.well-known/security.txt') {
+      // 只声明真实存在的联系方式；原先的 Encryption 指向一个并不存在的 /pgp-key.txt
       const content = `Contact: mailto:security@de5.net
 Expires: 2027-01-01T00:00:00.000Z
 Preferred-Languages: zh-cn, en
-Encryption: https://${url.hostname}/pgp-key.txt
 Canonical: https://${url.hostname}/.well-known/security.txt`;
 
       return textResponse(content);

@@ -14,7 +14,6 @@ const HASH_PREFIX = 'HASHED:';
 interface ConfigCache {
   config: Config;
   timestamp: number;
-  kvId: string; // 用于区分不同的 KV namespace
 }
 
 let configCache: ConfigCache | null = null;
@@ -73,17 +72,32 @@ export async function getConfig(env: Env): Promise<Config> {
     const config = await getRawConfig(env);
     console.log('[配置] 从KV读取配置:', Object.keys(config).length > 0 ? '成功' : '空配置');
 
-    // 确保JWT_SECRET的一致性
-    let jwtSecret: string | undefined = typeof config.JWT_SECRET === 'string' ? config.JWT_SECRET : undefined;
+    // 确保 JWT_SECRET 与 THIRD_PARTY_TOKEN 的一致性：缺失时生成并持久化。
+    // THIRD_PARTY_TOKEN 过去每次缓存过期都重新随机生成且不落盘，
+    // 导致不同 isolate 持有不同 token，第三方通知会间歇性 403。
+    // 两个键合并为一次 KV 写，避免首次请求付两次写额度。
+    const patches: Record<string, unknown> = {};
+
+    let jwtSecret: string | undefined =
+      typeof config.JWT_SECRET === 'string' ? config.JWT_SECRET : undefined;
     if (!jwtSecret || jwtSecret === 'your-secret-key') {
       jwtSecret = generateRandomSecret();
-      console.log('[配置] 生成新的JWT密钥');
+      patches.JWT_SECRET = jwtSecret;
+      console.log('[配置] 生成新的 JWT 密钥');
+    }
 
-      // 保存新的JWT密钥
-      const updatedConfig = { ...config, JWT_SECRET: jwtSecret };
-      if (env.SUBSCRIPTIONS_KV) {
-        await env.SUBSCRIPTIONS_KV.put('config', JSON.stringify(updatedConfig));
-      }
+    let thirdPartyToken: string | undefined =
+      typeof config.THIRD_PARTY_TOKEN === 'string' && config.THIRD_PARTY_TOKEN
+        ? config.THIRD_PARTY_TOKEN
+        : undefined;
+    if (!thirdPartyToken) {
+      thirdPartyToken = generateRandomSecret();
+      patches.THIRD_PARTY_TOKEN = thirdPartyToken;
+      console.log('[配置] 生成新的第三方通知 Token');
+    }
+
+    if (Object.keys(patches).length > 0 && env.SUBSCRIPTIONS_KV) {
+      await env.SUBSCRIPTIONS_KV.put('config', JSON.stringify({ ...config, ...patches }));
     }
 
     const webhookPayloadMode =
@@ -94,10 +108,13 @@ export async function getConfig(env: Env): Promise<Config> {
         : 'auto';
 
     const finalConfig: Config = {
-      adminUsername: (typeof config.ADMIN_USERNAME === 'string' ? config.ADMIN_USERNAME : 'admin') || 'admin',
-      adminPassword: (typeof config.ADMIN_PASSWORD === 'string' ? config.ADMIN_PASSWORD : 'password') || 'password',
-      jwtSecret: jwtSecret || generateRandomSecret(),
-      thirdPartyToken: (typeof config.THIRD_PARTY_TOKEN === 'string' ? config.THIRD_PARTY_TOKEN : undefined) || generateRandomSecret(),
+      adminUsername:
+        (typeof config.ADMIN_USERNAME === 'string' ? config.ADMIN_USERNAME : 'admin') || 'admin',
+      adminPassword:
+        (typeof config.ADMIN_PASSWORD === 'string' ? config.ADMIN_PASSWORD : 'password') ||
+        'password',
+      jwtSecret,
+      thirdPartyToken,
       tokenValidFrom: typeof config.TOKEN_VALID_FROM === 'number' ? config.TOKEN_VALID_FROM : 0,
       timezone: (typeof config.TIMEZONE === 'string' ? config.TIMEZONE : undefined) || 'UTC',
       reminderTimes: (typeof config.REMINDER_TIMES === 'string' ? config.REMINDER_TIMES : '')
@@ -105,7 +122,9 @@ export async function getConfig(env: Env): Promise<Config> {
         .map((s: string) => s.trim())
         .filter((s: string) => s.length > 0),
       showLunarGlobal: config.SHOW_LUNAR === true,
-      enabledNotifiers: (Array.isArray(config.ENABLED_NOTIFIERS) ? config.ENABLED_NOTIFIERS : undefined) || ['notifyx'],
+      enabledNotifiers: (Array.isArray(config.ENABLED_NOTIFIERS)
+        ? config.ENABLED_NOTIFIERS
+        : undefined) || ['notifyx'],
 
       telegram: {
         botToken: (typeof config.TG_BOT_TOKEN === 'string' ? config.TG_BOT_TOKEN : '') || '',
@@ -120,42 +139,65 @@ export async function getConfig(env: Env): Promise<Config> {
         url: (typeof config.WENOTIFY_URL === 'string' ? config.WENOTIFY_URL : '') || '',
         token: (typeof config.WENOTIFY_TOKEN === 'string' ? config.WENOTIFY_TOKEN : '') || '',
         userid: (typeof config.WENOTIFY_USERID === 'string' ? config.WENOTIFY_USERID : '') || '',
-        templateId: (typeof config.WENOTIFY_TEMPLATE_ID === 'string' ? config.WENOTIFY_TEMPLATE_ID : '') || '',
-        path: (typeof config.WENOTIFY_PATH === 'string' ? config.WENOTIFY_PATH : undefined) || '/wxsend',
+        templateId:
+          (typeof config.WENOTIFY_TEMPLATE_ID === 'string' ? config.WENOTIFY_TEMPLATE_ID : '') ||
+          '',
+        path:
+          (typeof config.WENOTIFY_PATH === 'string' ? config.WENOTIFY_PATH : undefined) ||
+          '/wxsend',
       },
 
       wechatBot: {
-        webhook: (typeof config.WECHATBOT_WEBHOOK === 'string' ? config.WECHATBOT_WEBHOOK : '') || '',
-        msgType: (typeof config.WECHATBOT_MSG_TYPE === 'string' ? config.WECHATBOT_MSG_TYPE : undefined) || 'text',
-        atMobiles: (typeof config.WECHATBOT_AT_MOBILES === 'string' ? config.WECHATBOT_AT_MOBILES : '') || '',
-        atAll: (typeof config.WECHATBOT_AT_ALL === 'string' ? config.WECHATBOT_AT_ALL : undefined) || 'false',
+        webhook:
+          (typeof config.WECHATBOT_WEBHOOK === 'string' ? config.WECHATBOT_WEBHOOK : '') || '',
+        msgType:
+          (typeof config.WECHATBOT_MSG_TYPE === 'string' ? config.WECHATBOT_MSG_TYPE : undefined) ||
+          'text',
+        atMobiles:
+          (typeof config.WECHATBOT_AT_MOBILES === 'string' ? config.WECHATBOT_AT_MOBILES : '') ||
+          '',
+        atAll:
+          (typeof config.WECHATBOT_AT_ALL === 'string' ? config.WECHATBOT_AT_ALL : undefined) ||
+          'false',
       },
 
       wechatOfficialAccount: {
         appId: (typeof config.WECHAT_OA_APPID === 'string' ? config.WECHAT_OA_APPID : '') || '',
-        appSecret: (typeof config.WECHAT_OA_APPSECRET === 'string' ? config.WECHAT_OA_APPSECRET : '') || '',
-        templateId: (typeof config.WECHAT_OA_TEMPLATE_ID === 'string' ? config.WECHAT_OA_TEMPLATE_ID : '') || '',
-        userIds: (typeof config.WECHAT_OA_USERIDS === 'string' ? config.WECHAT_OA_USERIDS : '') || '',
+        appSecret:
+          (typeof config.WECHAT_OA_APPSECRET === 'string' ? config.WECHAT_OA_APPSECRET : '') || '',
+        templateId:
+          (typeof config.WECHAT_OA_TEMPLATE_ID === 'string' ? config.WECHAT_OA_TEMPLATE_ID : '') ||
+          '',
+        userIds:
+          (typeof config.WECHAT_OA_USERIDS === 'string' ? config.WECHAT_OA_USERIDS : '') || '',
       },
 
       webhook: {
         url: (typeof config.WEBHOOK_URL === 'string' ? config.WEBHOOK_URL : '') || '',
-        method: (typeof config.WEBHOOK_METHOD === 'string' ? config.WEBHOOK_METHOD : undefined) || 'POST',
-        headers: (typeof config.WEBHOOK_HEADERS === 'string' ? config.WEBHOOK_HEADERS : undefined) || '',
-        template: (typeof config.WEBHOOK_TEMPLATE === 'string' ? config.WEBHOOK_TEMPLATE : undefined) || '',
+        method:
+          (typeof config.WEBHOOK_METHOD === 'string' ? config.WEBHOOK_METHOD : undefined) || 'POST',
+        headers:
+          (typeof config.WEBHOOK_HEADERS === 'string' ? config.WEBHOOK_HEADERS : undefined) || '',
+        template:
+          (typeof config.WEBHOOK_TEMPLATE === 'string' ? config.WEBHOOK_TEMPLATE : undefined) || '',
         payloadMode: webhookPayloadMode,
       },
 
       email: {
-        resendApiKey: (typeof config.RESEND_API_KEY === 'string' ? config.RESEND_API_KEY : '') || '',
+        resendApiKey:
+          (typeof config.RESEND_API_KEY === 'string' ? config.RESEND_API_KEY : '') || '',
         fromEmail: (typeof config.EMAIL_FROM === 'string' ? config.EMAIL_FROM : '') || '',
         toEmail: (typeof config.EMAIL_TO === 'string' ? config.EMAIL_TO : '') || '',
       },
 
       bark: {
-        server: (typeof config.BARK_SERVER === 'string' ? config.BARK_SERVER : 'https://api.day.app') || 'https://api.day.app',
+        server:
+          (typeof config.BARK_SERVER === 'string' ? config.BARK_SERVER : 'https://api.day.app') ||
+          'https://api.day.app',
         deviceKey: (typeof config.BARK_DEVICE_KEY === 'string' ? config.BARK_DEVICE_KEY : '') || '',
-        isArchive: (typeof config.BARK_IS_ARCHIVE === 'string' ? config.BARK_IS_ARCHIVE : 'false') || 'false',
+        isArchive:
+          (typeof config.BARK_IS_ARCHIVE === 'string' ? config.BARK_IS_ARCHIVE : 'false') ||
+          'false',
       },
     };
 
@@ -163,7 +205,6 @@ export async function getConfig(env: Env): Promise<Config> {
     configCache = {
       config: finalConfig,
       timestamp: Date.now(),
-      kvId: 'SUBSCRIPTIONS_KV',
     };
 
     return finalConfig;
