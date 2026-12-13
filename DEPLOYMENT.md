@@ -147,9 +147,19 @@ npx wrangler deploy --dry-run       # 检查打包体积与绑定
 
 *   **默认账号**：`admin`
 *   **默认密码**：`password`
-*   系统会自动生成随机 `JWT_SECRET` 并写入 KV。
+*   系统会自动生成随机 `JWT_SECRET` 与 `THIRD_PARTY_TOKEN` 并写入 KV（两者都必须持久化，否则不同 isolate 的鉴权结果会不一致）。
 
-**安全建议**：登录后立即到“系统配置”修改管理员密码。密码将以 WebCrypto PBKDF2（10 万次迭代）存储；旧版 bcrypt 哈希会在登录成功时自动迁移。
+**安全建议**：登录后立即到“系统配置”修改管理员密码。密码以 WebCrypto PBKDF2 存储（默认 5,000 次迭代，单次约 3.8 ms，适配免费档 10 ms CPU 预算；哈希串自带迭代次数，日后可上调而无需迁移存量数据）；旧版 bcrypt 哈希会在登录成功时自动迁移。
+
+**忘记密码**：旧版本的 `/api/dev/reset-login` 已移除（它依赖可伪造的 Host 头，线上属于管理员密码重置漏洞）。应急重置请直接改 KV：
+
+```bash
+npx wrangler kv key get config --binding=SUBSCRIPTIONS_KV > config.json
+# 编辑 config.json，把 ADMIN_PASSWORD 临时改为 "password"
+npx wrangler kv key put config --binding=SUBSCRIPTIONS_KV --path config.json
+```
+
+用临时密码登录后请立刻在“系统配置”改回强密码；下次登录会自动把明文迁移为 PBKDF2 哈希。
 
 ## 7. 验证部署是否生效
 

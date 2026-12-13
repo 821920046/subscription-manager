@@ -5,6 +5,30 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 并且本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.6.1] - 2026-12-13
+
+上线后的深度审计修复。全部问题由代码走查发现，并各自补充了回归测试；功能不变，安全性与边界正确性提升。
+
+### 安全
+- **移除 `/api/dev/reset-login`**：旧端点仅用 `url.hostname === 'localhost'` 判断本地，该值来自请求 Host 头，线上存在被伪造后重置管理员密码的风险。本地应急重置改为直接改 KV，步骤见 `DEPLOYMENT.md`。
+- **登出不再可被匿名滥用**：`/api/logout` 原本无鉴权即可写入 `TOKEN_VALID_FROM`，任何人都能让全站用户强制掉线。现在只有持有效会话且同源的请求才会触发服务端吸销；匿名请求仅清除本地 Cookie。
+- **`THIRD_PARTY_TOKEN` 持久化**：此前每次缓存过期都重新随机生成且不落盘，不同 isolate 持有不同 token，第三方通知会间歇性 403。现在与 `JWT_SECRET` 一样生成一次并写入 KV，合并为单次写。
+- **`security.txt` 去掉不存在的 PGP 端点声明**。
+
+### 正确性
+- **调度器真正检查 alarm**：`heartbeat()` 过去只比较 `state.nextAt`，alarm 丢失但 `nextAt` 仍在未来时会一直误判健康、永不重设。现在读取 DO 里实际安装的 alarm，不一致即重设且不重复补发。
+- **alarm 异常不再终止调度**：`alarm()` 加 `try/finally`，发送失败仍会排下一次，避免一次异常让提醒永久停摆。
+- **发送失败释放幂等标记**：`claimSlot()` 先写标记再干活，中途 KV/网络异常会让这一班提醒永久漏发。失败时释放标记，心跳可在同一窗口安全重试。
+- **统一时区口径**：多处用 JS 运行时本地时区的 `getFullYear/getDate/new Date(y,m,d)/setHours`，改为配置时区的 `getZonedParts`、`Date.UTC` 与 `zonedToUtc`。修复非 UTC 用户农历日期差一天、自动续期基准偏差一周期的问题；通知里的农历显示同样按配置时区取日。
+- **`configCache.kvId` 死字段删除**：原本注释声称用于区分 KV namespace，实际从未参与缓存判断。
+
+### 工程
+- Prettier 全仓统一（28 个文件），`format:check` 从 CI 的 `continue-on-error` 变为正式门禁。
+- Actions 升级：`checkout@v7`、`setup-node@v7` + Node 22、`wrangler-action@v4`，消除 Node 20 弃用告警。
+
+### 验证
+- 新增 9 个回归测试（调度器 2、提醒回滚 1、配置持久化 3、API 安全 3）；`npm run validate` 全绿，**203 通过 / 2 跳过**，lint 0 error，format:check 通过。
+
 ## [2.6.0] - 2026-12-12
 
 按第一性原理复盘后的 CPU 收敛版本。不改架构、不加机器、不上付费；功能与输出保持不变，把免费档 10 ms CPU 预算里的浪费逐项清掉。分析与验证方法见 `docs/100x-plan.md`。
